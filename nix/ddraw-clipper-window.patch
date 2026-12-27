@@ -1,0 +1,48 @@
+--- a/dlls/ddraw/surface.c	2026-12-27 19:28:22.406954104 +0100
++++ b/dlls/ddraw/surface.c	2026-12-27 19:28:22.436096493 +0100
+@@ -58,6 +58,34 @@
+     return surface->surface_desc.ddsCaps.dwCaps & DDSCAPS_PRIMARYSURFACE;
+ }
+ 
++/* An application may attach a clipper to the primary surface first, and only
++ * then call IDirectDrawClipper::SetHWnd(). SetClipper() cannot see that window,
++ * so follow it here, or the output stays hidden behind the clipper window. */
++static BOOL ddraw_surface_follow_clipper_window(struct ddraw_surface *surface)
++{
++    struct ddraw *ddraw = surface->ddraw;
++    HWND window, device_window;
++
++    if (!surface->clipper || !ddraw->wined3d_swapchain || !ddraw_clipper_is_valid(surface->clipper))
++        return FALSE;
++
++    window = device_window = surface->clipper->window;
++    if (!window || !IsWindow(window))
++    {
++        window = ddraw->dest_window;
++        device_window = ddraw->d3d_window;
++    }
++    if (window == GetDesktopWindow())
++        window = NULL;
++    if (window == ddraw->swapchain_window)
++        return FALSE;
++
++    TRACE("Moving swapchain from window %p to %p.\n", ddraw->swapchain_window, window);
++    wined3d_swapchain_set_window(ddraw->wined3d_swapchain, device_window);
++    ddraw_set_swapchain_window(ddraw, window);
++    return TRUE;
++}
++
+ /* This is slow, of course. Also, in case of locks, we can't prevent other
+  * applications from drawing to the screen while we've locked the frontbuffer.
+  * We'd like to do this in wined3d instead, but for that to work wined3d needs
+@@ -76,6 +104,10 @@
+     TRACE("surface %p, rect %s, read %#x, swap_interval %u.\n",
+             surface, wine_dbgstr_rect(rect), read, swap_interval);
+ 
++    /* The new window has none of the old contents; draw all of it. */
++    if (!read && ddraw_surface_follow_clipper_window(surface))
++        rect = NULL;
++
+     if (ddraw->flags & DDRAW_SWAPPED && !read)
+     {
+         ddraw->flags &= ~DDRAW_SWAPPED;

@@ -8,6 +8,7 @@
 # keeps that inside a window instead of changing the host resolution.
 
 : "${FA18_DATA:?}"
+: "${FA18_DDRAW:?}"
 : "${FA18_REG:?}"
 
 if [ -z "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]; then
@@ -17,12 +18,16 @@ fi
 
 unset WINEPREFIX WINEARCH WINEDLLOVERRIDES WINEDEBUG WINELOADER WINESERVER \
   WINEDLLPATH WINEESYNC WINEFSYNC WINE_LARGE_ADDRESS_AWARE
+# With this set, explorer does not look for F18.exe in the current directory.
+unset NoDefaultCurrentDirectoryInExePath
 prefix="${HOME}/.local/share/jane-fa18"
 export WINEPREFIX="$prefix/prefix"
 export WINEARCH=win64
 export WINEDEBUG="${FA18_WINEDEBUG:--all}"
 # Skip the Mono/Gecko install prompts. Do not keep overrides from the caller.
-export WINEDLLOVERRIDES="mscoree,mshtml="
+# ddraw is the patched copy beside F18.exe: the menus attach a clipper before
+# giving it a window, and stock Wine then draws behind that white window.
+export WINEDLLOVERRIDES="mscoree,mshtml=;ddraw=n,b"
 # Menus are 640x480. 1024x768 leaves room for the sim without filling the host.
 desktop="${FA18_DESKTOP:-1024x768}"
 case "$desktop" in
@@ -64,6 +69,8 @@ if [ "$(cat "$marker" 2>/dev/null || true)" != "$FA18_DATA" ]; then
   printf '%s\n' "$FA18_DATA" > "$marker"
   rm -f "$prefix/reg-imported"
 fi
+
+install -m644 "$FA18_DDRAW" "$game/ddraw.dll"
 
 if [ ! -e "$prefix/reg-imported" ]; then
   echo "jane-fa18: writing registry paths"

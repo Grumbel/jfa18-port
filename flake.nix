@@ -45,14 +45,33 @@
           platforms = [ "x86_64-linux" ];
         };
       };
+      # Only the 32-bit ddraw.dll is built from the patched source. The rest
+      # is the stock Wine from the binary cache. Clearing the "Wine builtin
+      # DLL" marker lets Wine load it from the game directory as native.
+      ddraw = pkgs.wineWow64Packages.stable.overrideAttrs (old: {
+        pname = "jane-fa18-ddraw";
+        patches = (old.patches or [ ]) ++ [ ./nix/ddraw-clipper-window.patch ];
+        outputs = [ "out" ];
+        buildPhase = ''
+          make -j$NIX_BUILD_CORES dlls/ddraw/i386-windows/ddraw.dll
+        '';
+        installPhase = ''
+          install -Dm644 dlls/ddraw/i386-windows/ddraw.dll $out/ddraw.dll
+          printf '%-32s' "" | tr ' ' '\0' | dd of=$out/ddraw.dll bs=1 seek=64 conv=notrunc
+        '';
+        dontFixup = true;
+        doCheck = false;
+        doInstallCheck = false;
+      });
       jane-fa18 = pkgs.writeShellApplication {
         name = "jane-fa18";
         runtimeInputs = [ pkgs.wineWow64Packages.stable pkgs.util-linux pkgs.coreutils ];
         runtimeEnv = {
           FA18_DATA = "${data}";
+          FA18_DDRAW = "${ddraw}/ddraw.dll";
           FA18_REG = "${./nix/fa18.reg}";
         };
-        # FA18_DATA and FA18_REG come from runtimeEnv.
+        # FA18_DATA, FA18_DDRAW and FA18_REG come from runtimeEnv.
         excludeShellChecks = [ "SC2154" ];
         text = builtins.readFile ./nix/run.sh;
         meta = {
@@ -66,6 +85,7 @@
         default = jane-fa18;
         inherit jane-fa18;
         jane-fa18-data = data;
+        jane-fa18-ddraw = ddraw;
       };
 
       devShells.${system}.default = pkgs.mkShell {
