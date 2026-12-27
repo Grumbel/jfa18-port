@@ -190,10 +190,12 @@ static int write_ppm(const char *path, const uint8_t *rgb, int w, int h) {
     return 0;
 }
 
+/* The header radius is the farthest file vertex. Copies baked for a
+   0x40000 placement are not part of that check. */
 static float max_radius(const TdgMesh *mesh) {
     float m = 0;
     uint32_t i;
-    for (i = 0; i < mesh->nverts; i++) {
+    for (i = 0; i < mesh->src_nverts; i++) {
         float r = mesh->verts[i].x * mesh->verts[i].x +
                   mesh->verts[i].y * mesh->verts[i].y +
                   mesh->verts[i].z * mesh->verts[i].z;
@@ -328,12 +330,15 @@ static int view_load(View *v, const char *path) {
             load_textures(path, &v->mesh, v->textures);
         }
         for (i = 0; i < v->mesh.nfaces; i++) {
-            if (v->mesh.faces[i].kind == 0x8001) n8++;
-            else n3++;
+            if (v->mesh.faces[i].kind == 0x8001 || v->mesh.faces[i].kind == 0x8000) {
+                n8++;
+            } else {
+                n3++;
+            }
         }
         snprintf(v->title, sizeof v->title,
                  "%s  %u verts  %u textured faces  %u plain faces",
-                 base, v->mesh.nverts, n8, n3);
+                 base, v->mesh.src_nverts, n8, n3);
         printf("%s\n", v->title);
         if (v->mesh.ntex) {
             printf("  textures:");

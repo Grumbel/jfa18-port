@@ -8,6 +8,7 @@
 
 #include "tdg.h"
 
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -33,13 +34,22 @@ static void set_err(char *err, size_t n, const char *msg) {
     }
 }
 
+/* One 0x40000 rest placement: v' = pivot + M * v, row-major M. */
+typedef struct {
+    float m[9];
+    float x, y, z;
+} Xform;
+
 typedef struct {
     const uint8_t *b;
     size_t n;
     uint16_t stored;
     const uint32_t *table;
     uint32_t ntable;
+    TdgVec *verts;
     uint32_t nverts;
+    uint32_t capverts;
+    uint32_t src_nverts; /* vertices stored in the file, before placements */
     uint32_t ntex;
     TdgFace *faces;
     uint32_t nfaces, capfaces;
@@ -48,6 +58,8 @@ typedef struct {
     uint32_t *seen;
     uint32_t seen_mask; /* capacity - 1, capacity is a power of two */
     uint32_t seenn;
+    Xform xform[8];
+    int nxform;
     uint32_t dropped;
     int failed;
 } Parse;
@@ -240,6 +252,106 @@ static int follow(Parse *p, uint32_t target, int depth) {
     return walk(p, target, depth + 1);
 }
 
+/* Rest matrix of a 0x40000 node: the stored 3x3 times Euler(base angles).
+   Angles are u16 turns of 2π/65536, the double at 0x5f84c0. The product
+   matches 0x5c7100: row r of S times column c of E. Angle 0 leaves S. */
+static void rest_matrix(const uint8_t *payload, float m[9]) {
+    const double turn = 6.28318530717958647692 / 65536.0;
+    double a0 = (double)ru16(payload + 8) * turn;
+    double a1 = (double)ru16(payload + 0x0c) * turn;
+    double a2 = (double)ru16(payload + 0x10) * turn;
+    double sP = sin(a2), cP = cos(a2);
+    double sQ = sin(a1), cQ = cos(a1);
+    double sR = sin(a0), cR = cos(a0);
+    double e[9];
+    float s[9];
+    int r, c, i;
+    e[0] = cP * cR + sR * sP * sQ;
+    e[1] = sR * sQ * cP - cR * sP;
+    e[2] = cQ * sR;
+    e[3] = cQ * sP;
+    e[4] = cQ * cP;
+    e[5] = -sQ;
+    e[6] = sP * sQ * cR - sR * cP;
+    e[7] = cR * cP * sQ + sR * sP;
+    e[8] = cQ * cR;
+    for (i = 0; i < 9; i++) {
+        s[i] = rf32(payload + 0x14 + (uint32_t)i * 4u);
+    }
+    for (r = 0; r < 3; r++) {
+        for (c = 0; c < 3; c++) {
+            m[r * 3 + c] = (float)(s[r * 3] * e[c] +
+                                   s[r * 3 + 1] * e[3 + c] +
+                                   s[r * 3 + 2] * e[6 + c]);
+        }
+    }
+}
+
+/* 0 = wrote *out, 1 = skip this face, -1 = out of memory.
+   With no 0x40000 ancestor the file index is kept. Otherwise the vertex
+   is copied so the shared hull can keep the original. */
+static int push_placed(Parse *p, uint16_t src, uint16_t *out) {
+    float x, y, z;
+    int i;
+    if (p->nxform == 0) {
+        *out = src;
+        return 0;
+    }
+    if (src >= p->src_nverts) {
+        p->dropped++;
+        return 1;
+    }
+    x = p->verts[src].x;
+    y = p->verts[src].y;
+    z = p->verts[src].z;
+    for (i = p->nxform - 1; i >= 0; i--) {
+        const Xform *xf = &p->xform[i];
+        float nx = xf->x + xf->m[0] * x + xf->m[1] * y + xf->m[2] * z;
+        float ny = xf->y + xf->m[3] * x + xf->m[4] * y + xf->m[5] * z;
+        float nz = xf->z + xf->m[6] * x + xf->m[7] * y + xf->m[8] * z;
+        x = nx;
+        y = ny;
+        z = nz;
+    }
+    if (p->nverts >= 65535u) {
+        p->dropped++;
+        return 1;
+    }
+    if (p->nverts + 1 > p->capverts) {
+        uint32_t cap = p->capverts ? p->capverts * 2 : 256;
+        TdgVec *grown;
+        while (cap < p->nverts + 1) {
+            cap *= 2;
+        }
+        grown = realloc(p->verts, (size_t)cap * sizeof *grown);
+        if (!grown) {
+            return -1;
+        }
+        p->verts = grown;
+        p->capverts = cap;
+    }
+    *out = (uint16_t)p->nverts;
+    p->verts[p->nverts].x = x;
+    p->verts[p->nverts].y = y;
+    p->verts[p->nverts].z = z;
+    p->nverts++;
+    return 0;
+}
+
+/* 0 = corners rewritten, 1 = face skipped, -1 = out of memory. */
+static int place_corners(Parse *p, TdgCorner *corners, uint32_t count) {
+    uint32_t i;
+    for (i = 0; i < count; i++) {
+        uint16_t placed;
+        int rc = push_placed(p, corners[i].vertex, &placed);
+        if (rc) {
+            return rc;
+        }
+        corners[i].vertex = placed;
+    }
+    return 0;
+}
+
 static int take_face_300(Parse *p, uint32_t payload) {
     uint32_t cnt, i, nslots;
     TdgCorner tmp[256];
@@ -263,6 +375,12 @@ static int take_face_300(Parse *p, uint32_t payload) {
         tmp[i].vertex = v;
         tmp[i].u = 0;
         tmp[i].v = 0;
+    }
+    {
+        int rc = place_corners(p, tmp, i);
+        if (rc) {
+            return rc < 0 ? -1 : 0;
+        }
     }
     return add_face(p, 0x300, 0xffff, tmp, (uint16_t)i);
 }
@@ -294,7 +412,87 @@ static int take_face_8001(Parse *p, uint32_t payload) {
         tmp[i].u = rf32(c + 4);
         tmp[i].v = rf32(c + 8);
     }
-    rc = add_face(p, 0x8001, tex, tmp, (uint16_t)cnt);
+    rc = place_corners(p, tmp, cnt);
+    if (rc == 0) {
+        rc = add_face(p, 0x8001, tex, tmp, (uint16_t)cnt);
+    } else if (rc > 0) {
+        rc = 0;
+    }
+    free(tmp);
+    return rc;
+}
+
+/* Untextured polygon. Each corner is a vertex u16 and a section-D index.
+   The second u16 feeds lighting (0x5b1bc0), not the outline. */
+static int take_face_301(Parse *p, uint32_t payload) {
+    uint32_t cnt, i;
+    TdgCorner *tmp;
+    int rc;
+    if (!in_range(p, payload + 0x0a, 1)) {
+        return 0;
+    }
+    cnt = p->b[payload + 0x0a];
+    if (cnt < 3) {
+        return 0;
+    }
+    if (!in_range(p, payload + 0x0c, cnt * 4u)) {
+        return 0;
+    }
+    tmp = malloc((size_t)cnt * sizeof *tmp);
+    if (!tmp) {
+        return -1;
+    }
+    for (i = 0; i < cnt; i++) {
+        const uint8_t *c = p->b + payload + 0x0c + i * 4u;
+        tmp[i].vertex = ru16(c);
+        tmp[i].u = 0;
+        tmp[i].v = 0;
+    }
+    rc = place_corners(p, tmp, cnt);
+    if (rc == 0) {
+        rc = add_face(p, 0x301, 0xffff, tmp, (uint16_t)cnt);
+    } else if (rc > 0) {
+        rc = 0;
+    }
+    free(tmp);
+    return rc;
+}
+
+/* Textured polygon. Corners start at +0x14, ten bytes each: vertex, u, v.
+   The byte at +0x12 is the texture slot. */
+static int take_face_8000(Parse *p, uint32_t payload) {
+    uint32_t cnt, i;
+    uint16_t slot, tex;
+    TdgCorner *tmp;
+    int rc;
+    if (!in_range(p, payload + 0x13, 1)) {
+        return 0;
+    }
+    cnt = p->b[payload + 0x13];
+    slot = p->b[payload + 0x12];
+    tex = slot < p->ntex ? slot : 0xffff;
+    if (cnt < 3) {
+        return 0;
+    }
+    if (!in_range(p, payload + 0x14, cnt * 10u)) {
+        return 0;
+    }
+    tmp = malloc((size_t)cnt * sizeof *tmp);
+    if (!tmp) {
+        return -1;
+    }
+    for (i = 0; i < cnt; i++) {
+        const uint8_t *c = p->b + payload + 0x14 + i * 10u;
+        tmp[i].vertex = ru16(c);
+        tmp[i].u = rf32(c + 2);
+        tmp[i].v = rf32(c + 6);
+    }
+    rc = place_corners(p, tmp, cnt);
+    if (rc == 0) {
+        rc = add_face(p, 0x8000, tex, tmp, (uint16_t)cnt);
+    } else if (rc > 0) {
+        rc = 0;
+    }
     free(tmp);
     return rc;
 }
@@ -325,12 +523,36 @@ static int walk(Parse *p, uint32_t start, int depth) {
             if (take_face_300(p, payload)) {
                 return -1;
             }
+        } else if (typ == 0x301) {
+            if (take_face_301(p, payload)) {
+                return -1;
+            }
+        } else if (typ == 0x8000) {
+            if (take_face_8000(p, payload)) {
+                return -1;
+            }
         } else if (typ == 0x8001) {
             if (take_face_8001(p, payload)) {
                 return -1;
             }
         }
-        if (typ == 0x100 || typ == 0x200 || typ == 0x300 || typ == 0x301 ||
+        if (typ == 0x40000) {
+            int saved = p->nxform;
+            uint16_t piv = ru16(p->b + payload + 2);
+            uint16_t val = ru16(p->b + payload);
+            if (p->nxform < 8 && piv < p->src_nverts) {
+                Xform *x = &p->xform[p->nxform++];
+                rest_matrix(p->b + payload, x->m);
+                x->x = p->verts[piv].x;
+                x->y = p->verts[piv].y;
+                x->z = p->verts[piv].z;
+            }
+            if (val && follow(p, resolve(p, payload, val), depth)) {
+                p->nxform = saved;
+                return -1;
+            }
+            p->nxform = saved;
+        } else if (typ == 0x100 || typ == 0x200 || typ == 0x300 || typ == 0x301 ||
             typ == 0x400 || typ == 0x504 || typ == 0xf00 || typ == 0x8000 ||
             typ == 0x8001) {
             uint16_t val;
@@ -357,7 +579,7 @@ static int walk(Parse *p, uint32_t start, int depth) {
                 return -1;
             }
         } else if (typ == 0x20000 || typ == 0x50000 || typ == 0x30000 ||
-                   typ == 0x80000 || typ == 0x40000 || typ == 0x60000 ||
+                   typ == 0x80000 || typ == 0x60000 ||
                    typ == 0xd0000 || typ == 0xf0000) {
             uint16_t val = ru16(p->b + payload);
             if (val && follow(p, resolve(p, payload, val), depth)) {
@@ -483,7 +705,8 @@ int tdg_load(const uint8_t *bytes, size_t size, TdgMesh *mesh, char *err, size_t
         verts[i].z = rf32(bytes + at + 8);
         at += 12;
     }
-    /* One byte per vertex, padded up to a multiple of 4. Role unknown. */
+    /* One byte per vertex, padded up to a multiple of 4.
+       The draw path scales it onto an emit float. It is not a part id. */
     {
         uint32_t pad = (nverts + 3u) & ~3u;
         if (pad > size - at) {
@@ -540,13 +763,16 @@ int tdg_load(const uint8_t *bytes, size_t size, TdgMesh *mesh, char *err, size_t
     parse.stored = stored;
     parse.table = table;
     parse.ntable = table_count;
+    parse.verts = verts;
     parse.nverts = nverts;
+    parse.capverts = nverts;
+    parse.src_nverts = nverts;
     parse.ntex = ntex;
     if (walk(&parse, at, 0)) {
         free(parse.faces);
         free(parse.corners);
         free(parse.seen);
-        free(verts);
+        free(parse.verts);
         free(table);
         free(names);
         set_err(err, err_size, "out of memory");
@@ -567,15 +793,16 @@ int tdg_load(const uint8_t *bytes, size_t size, TdgMesh *mesh, char *err, size_t
         if (add_face(&parse, 0x300, ntex ? 0 : 0xffff, quad, (uint16_t)nverts)) {
             free(parse.faces);
             free(parse.corners);
-            free(verts);
+            free(parse.verts);
             free(names);
             set_err(err, err_size, "out of memory");
             return -1;
         }
     }
 
-    mesh->verts = verts;
-    mesh->nverts = nverts;
+    mesh->verts = parse.verts;
+    mesh->nverts = parse.nverts;
+    mesh->src_nverts = parse.src_nverts;
     mesh->textures = names;
     mesh->ntex = ntex;
     mesh->faces = parse.faces;

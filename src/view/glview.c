@@ -370,7 +370,7 @@ void gl_set_mesh(GlView *view, const TdgMesh *mesh, const Image *textures) {
         if (face->count < 3) {
             continue;
         }
-        if (face->kind == 0x300) {
+        if (face->kind == 0x300 || face->kind == 0x301) {
             r = 170.f / 255.f;
             g = 90.f / 255.f;
             b = 60.f / 255.f;
@@ -492,10 +492,10 @@ void gl_draw(GlView *view, float yaw, float pitch, float zoom, int which, int wi
     glBindVertexArray(view->vao);
     for (i = 0; i < view->nbatches; i++) {
         Batch *batch = &view->batches[i];
-        if (batch->kind == 0x8001 && !(which & 1)) {
+        if ((batch->kind == 0x8001 || batch->kind == 0x8000) && !(which & 1)) {
             continue;
         }
-        if (batch->kind == 0x300 && !(which & 2)) {
+        if ((batch->kind == 0x300 || batch->kind == 0x301) && !(which & 2)) {
             continue;
         }
         if (batch->tex && !wire) {

@@ -10,14 +10,14 @@ typedef struct {
     float x, y, z;
 } TdgVec;
 
-/* One corner of a face. u and v are present for 0x8001 faces. */
+/* One corner of a face. u and v are present on textured faces. */
 typedef struct {
     uint16_t vertex;
     float u, v;
 } TdgCorner;
 
 typedef struct {
-    uint16_t kind; /* 0x300 has no UVs. 0x8001 carries UVs and a texture slot. */
+    uint16_t kind; /* 0x300 and 0x301 are flat. 0x8000 and 0x8001 carry UVs. */
     uint16_t tex;  /* index into textures, or 0xffff */
     uint32_t first;
     uint16_t count;
@@ -28,6 +28,7 @@ typedef struct {
     uint16_t flags; /* low word of the dword at file offset 0x10 */
     TdgVec *verts;
     uint32_t nverts;
+    uint32_t src_nverts; /* file vertices; later entries are 0x40000 copies */
     char (*textures)[32];
     uint32_t ntex;
     TdgFace *faces;
