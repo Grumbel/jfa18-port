@@ -10,14 +10,19 @@ typedef struct {
     float x, y, z;
 } TdgVec;
 
-/* One corner of a face. u and v are present on textured faces. */
+/* One corner of a face. u and v are present on textured faces.
+   When has_n is 1, nx, ny, nz is the section-C normal the draw path
+   hands to lighting. Otherwise the viewer uses the polygon normal. */
 typedef struct {
     uint16_t vertex;
+    uint8_t has_n;
     float u, v;
+    float nx, ny, nz;
 } TdgCorner;
 
 typedef struct {
-    uint16_t kind; /* 0x300 and 0x301 are flat. 0x8000 and 0x8001 carry UVs. */
+    uint16_t kind; /* 0x301 and 0x8001 carry a normal per corner.
+                      0x300 and 0x8000 carry one normal for the face. */
     uint16_t tex;  /* index into textures, or 0xffff */
     uint32_t first;
     uint16_t count;

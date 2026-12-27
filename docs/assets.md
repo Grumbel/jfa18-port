@@ -31,7 +31,7 @@ Little-endian. The cache loader is at `0x5aa820`. It calls the parser at
 payload sizes below. On this install the check is clean: all 533 files
 load, no face index is out of range, and every vertex block's farthest
 point stays within 0.95 to 1.08 of the header radius. The viewer keeps
-125735 faces.
+198267 faces. 21 meshes have vertices and no polygon.
 
 ### File layout
 
@@ -76,18 +76,21 @@ vertex, padded to a multiple of 4. The draw path converts the byte with
 `fild`, multiplies by the float at `0x10bf6f8`, and adds it to an emit
 float. It is a scalar bias, not a part index.
 
-Section C: a u32 count, then 16-byte records. On simple files the first 12
-bytes are a unit normal and the last 4 are 0. `LAND01.3DG` stores four
-plane equations, a normal plus a distance. The viewer computes a normal
-from each polygon's vertices and does not read this section. An `0x8001`
-corner's second u16 is not a reliable index into it. An `0x301` corner's
-second u16 indexes section D, and that record's u16 at `+6` indexes this
-section.
+Section C: a u32 count, then 16-byte records. The first 12 bytes are a
+normal. On the polygons this install draws, that vector is unit length.
+The last 4 bytes are 0 on many records and a plane distance on others.
+`LAND01.3DG` stores four plane equations. The viewer uses the normal for
+shading and ignores the fourth float.
 
-Section D: a u32 count, then 8-byte records. Byte 0 bit `0x08` is a flag.
-The u16 at `+4` is a vertex index and the u16 at `+6` is a normal index
-into section C. `0x5b1bc0` uses the record for lighting. The records are
-not a face list. The viewer parses past them. `SRAD02B.3DG` has no polygon
+Section D: a u32 count, then 8-byte records. These are not a face list.
+`0x5b1bc0` takes a section-D index. Byte 0 bit `0x08` skips the record.
+Otherwise the u16 at `+6` selects the section-C normal and the u16 at `+4`
+is the vertex that normal belongs to. The helper passes that normal and
+that vertex to the registered light callbacks, then clamps each returned
+component to at most 1. Those callbacks are not stored in the mesh. The
+viewer shades with the section-C normal. Across these 533 files every
+index a drawn polygon passes is in range, and the normal agrees with the
+polygon. Bytes 1–3 of the record are unread. `SRAD02B.3DG` has no polygon
 chunks, and stroking its section D indices does not recover a building.
 
 ### Chunk stream
@@ -108,11 +111,11 @@ recurse."
 | --- | --- |
 | `0x100` | 8 bytes. The u16 at `+4` is one vertex (`0x5aec70`). A hardpoint or a light, not a polygon. Nested u16 at `+2`. |
 | `0x200` | `0x10`, or `0x14` when the stored flags word is not 0. Nested u16 at `+2`. |
-| `0x300` | Face. The byte at `+12` is the corner count. u16 indices start at `+14`. The stored run rounds the count up to an odd number. A u16 with bit 15 set ends the list early. When the count is even, the padding u16 is `0xbeaf`. The exe tests the sign bit. It does not compare that constant. |
-| `0x301` | Untextured face. The byte at `+0x0a` is the corner count. Payload is `0x0c + count * 4`. Each corner is a u16 vertex and a u16 section-D index. Nested u16 at `+2`. |
+| `0x300` | Face. The byte at `+12` is the corner count. u16 indices start at `+14`. The stored run rounds the count up to an odd number. A u16 with bit 15 set ends the list early. When the count is even, the padding u16 is `0xbeaf`. The exe tests the sign bit. It does not compare that constant. Flag bit `0x01` skips lighting. Otherwise the u16 at `+0x0a` is one section-D index for the whole face (`0x5abb4c`), so the shade is flat. The u16 at `+8` is passed to the material gate `0x5b1f00`. |
+| `0x301` | Untextured face. The byte at `+0x0a` is the corner count. Payload is `0x0c + count * 4`. Each corner is a u16 vertex and a u16 section-D index. The draw loop passes that index to `0x5b1bc0` once per corner, unless flag bit `0x01` is set. These files never set that bit, so the shade follows the corners. Nested u16 at `+2`. |
 | `0x400`, `0x504`, `0xf00` | Same size as `0x301`: `0x0c + byte(+0x0a) * 4`. Nested u16 at `+2`. Not drawn. `0x400` does not occur in these files. |
-| `0x8000` | Textured face. The byte at `+0x13` is the corner count and the byte at `+0x12` selects the texture. Payload is `2 * (count * 5 + 0x0a + (count & 1))`. Corners start at `+0x14`, ten bytes each: a u16 vertex, then float u and float v. Those floats are added to a base that is 0 except in the atlas case (flag bit `0x04`). Nested u16 at `+2`. |
-| `0x8001` | Textured face. The byte at `+0x13` is the corner count (it is the top byte of the dword at `+0x10`). Payload is `0x14 + count * 12`. Each corner is a u16 vertex, a u16, then float u and float v. The byte at `+0x12` selects the texture record. |
+| `0x8000` | Textured face. The byte at `+0x13` is the corner count and the byte at `+0x12` selects the texture. Payload is `2 * (count * 5 + 0x0a + (count & 1))`. Corners start at `+0x14`, ten bytes each: a u16 vertex, then float u and float v. Those floats are added to a base that is 0 except in the atlas case (flag bit `0x04`). Flag bit `0x01` skips lighting. Otherwise the u16 at `+0x0e` is one section-D index for the whole face (`0x5ac9ac`). Nested u16 at `+2`. |
+| `0x8001` | Textured face. The byte at `+0x13` is the corner count (it is the top byte of the dword at `+0x10`). Payload is `0x14 + count * 12`. Each corner is a u16 vertex, a u16 section-D index, then float u and float v. Both emit loops in `0x5ace00` pass that index to `0x5b1bc0`, so the shade follows the corners. The byte at `+0x12` selects the texture record. |
 | `0x10000` | 8 bytes. Three nested u16s, at `+6`, `+0` and `+4`. |
 | `0x20000`, `0x50000` | `0x0c`. Nested u16 at `+0`. |
 | `0x30000`, `0x80000` | `0x1c`. Nested u16 at `+0`. |
@@ -130,7 +133,13 @@ not occur in these 533 files. Every other type in the table does.
 
 `0x8001` and `0x8000` polygons use the texture named by the byte at
 `+0x12`. The file is looked up beside the mesh, case-insensitive. `0x300`
-and `0x301` polygons are flat shaded. The sets are different geometry.
+and `0x301` polygons are untextured. The sets are different geometry.
+Where a corner carries a section-C normal, that normal is the one drawn.
+Corners of one face that differ are interpolated, which is the smooth
+shade. A face with a single section-D index keeps that normal on every
+corner, so it stays flat. A corner with no normal uses the polygon's own
+normal. A `0x40000` copy rotates the stored normal by the same matrix as
+the position and does not add the pivot.
 Faces reached through a `0x40000` node are drawn at that node's rest
 placement. The viewer copies those vertices, so the rest of the mesh keeps
 the positions stored in the file.
@@ -142,7 +151,9 @@ the positions stored in the file.
   textured faces.
 * `BTR6RB.3DG`: 355 vertices, 141 textured faces for the camouflage, the
   grill, the doors and the wheels, and 183 plain faces for the lower hull.
-* `LAND01.3DG`: 8 vertices, 4 plain quads, an open box.
+* `LAND01.3DG`: 8 vertices, 4 plain quads, an open box. Each quad sets
+  flag bit `0x01` and the file has no section D, so the shade is the
+  polygon normal. The u16 at `+8` is 0, 1, 2 and 3, the four plane records.
 * `BL02B.3DG`: one textured quad (`CRATR128.PCX`).
 * `ICE15.3DG`: one textured pentagon (`Iceberg.pcx`).
 * `AEND01B.3DG`: 9 textured quads, the runway end. 56 of its 76 vertices
@@ -177,7 +188,9 @@ Also unread, and left out of the viewer on purpose:
   record. The viewer does not.
 * The scale of the per-vertex byte. The draw path adds `byte * float` to
   an emit float. The constant at `0x10bf6f8` was not read back.
-* The second u16 of each `0x8001` corner.
+* The light callbacks themselves. `0x5b1bc0` only supplies the stored
+  normal. The callback list is filled at runtime and writes the lit
+  color. The viewer uses a Lambert shade of that normal, from both sides.
 * The texture-record u32 at `+0x14`, and the unit of the floats at `+0x18`
   and `+0x1c`. The `2^-19` scale is in the loader. The unit is not.
 * The atlas UV base. When an `0x8000` flag bit `0x04` is set, the corner
@@ -189,6 +202,10 @@ Also unread, and left out of the viewer on purpose:
   one vertex and is not filled in as a polygon.
 * `0x30000`. It carries the same angle words as `0x40000` and no 3×3. It
   is not applied. `0x70000` is runtime part state, not a bind pose.
+* A second pass after the polygon is submitted, taken only when the global
+  at `0xc3935c` is set. On an `0x301` it transforms the section-C record
+  indexed by the word at `+8`. On an `0x8000` the index is the word at
+  `+0x0c`. The ordinary shade does not use that path.
 * The animated limits on a `0x40000` node. The picture is the rest pose.
 * 266 vertices of `F18ED.3DG` and 56 of `AEND01B.3DG` belong to no drawn
   polygon. They are not fanned into faces.

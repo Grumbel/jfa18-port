@@ -60,6 +60,10 @@ typedef struct {
     uint32_t seenn;
     Xform xform[8];
     int nxform;
+    const uint8_t *normals; /* section C, 16 bytes each */
+    uint32_t nnormals;
+    const uint8_t *drecs; /* section D, 8 bytes each */
+    uint32_t ndrecs;
     uint32_t dropped;
     int failed;
 } Parse;
@@ -338,16 +342,88 @@ static int push_placed(Parse *p, uint16_t src, uint16_t *out) {
     return 0;
 }
 
-/* 0 = corners rewritten, 1 = face skipped, -1 = out of memory. */
+/* Section D index -> section C xyz. 0x5b1bc0 reads byte 0 bit 0x08 as
+   "do not use this record", the u16 at +4 as a vertex, and the u16 at +6
+   as the normal. The light callbacks that consume it are not in the file.
+   0 = wrote the normal, 1 = none. */
+static int normal_from_d(const Parse *p, uint16_t di, float *x, float *y, float *z) {
+    const uint8_t *d;
+    uint16_t ni;
+    float nx, ny, nz, len2;
+    if (!p->drecs || di >= p->ndrecs) {
+        return 1;
+    }
+    d = p->drecs + (uint32_t)di * 8u;
+    if (d[0] & 0x08) {
+        return 1;
+    }
+    ni = ru16(d + 6);
+    if (ni >= p->nnormals) {
+        return 1;
+    }
+    nx = rf32(p->normals + (uint32_t)ni * 16u);
+    ny = rf32(p->normals + (uint32_t)ni * 16u + 4u);
+    nz = rf32(p->normals + (uint32_t)ni * 16u + 8u);
+    len2 = nx * nx + ny * ny + nz * nz;
+    if (len2 < 1e-12f) {
+        return 1;
+    }
+    *x = nx;
+    *y = ny;
+    *z = nz;
+    return 0;
+}
+
+static void corner_clear(TdgCorner *c, uint16_t vertex, float u, float v) {
+    c->vertex = vertex;
+    c->has_n = 0;
+    c->u = u;
+    c->v = v;
+    c->nx = c->ny = c->nz = 0;
+}
+
+static void corner_set_d(const Parse *p, TdgCorner *c, uint16_t di) {
+    float x, y, z;
+    if (normal_from_d(p, di, &x, &y, &z)) {
+        return;
+    }
+    c->has_n = 1;
+    c->nx = x;
+    c->ny = y;
+    c->nz = z;
+}
+
+/* 0 = corners rewritten, 1 = face skipped, -1 = out of memory.
+   A stored normal is rotated by the same 0x40000 matrices as the
+   position, without the pivot translation. */
 static int place_corners(Parse *p, TdgCorner *corners, uint32_t count) {
     uint32_t i;
     for (i = 0; i < count; i++) {
         uint16_t placed;
-        int rc = push_placed(p, corners[i].vertex, &placed);
+        int rc, k;
+        rc = push_placed(p, corners[i].vertex, &placed);
         if (rc) {
             return rc;
         }
         corners[i].vertex = placed;
+        if (!corners[i].has_n || p->nxform == 0) {
+            continue;
+        }
+        {
+            float x = corners[i].nx, y = corners[i].ny, z = corners[i].nz;
+            for (k = p->nxform - 1; k >= 0; k--) {
+                const Xform *xf = &p->xform[k];
+                float nx = xf->m[0] * x + xf->m[1] * y + xf->m[2] * z;
+                float ny = xf->m[3] * x + xf->m[4] * y + xf->m[5] * z;
+                float nz = xf->m[6] * x + xf->m[7] * y + xf->m[8] * z;
+                x = nx;
+                y = ny;
+                z = nz;
+            }
+            corners[i].nx = x;
+            corners[i].ny = y;
+            corners[i].nz = z;
+        }
     }
     return 0;
 }
@@ -372,9 +448,16 @@ static int take_face_300(Parse *p, uint32_t payload) {
         if (v & 0x8000) {
             break;
         }
-        tmp[i].vertex = v;
-        tmp[i].u = 0;
-        tmp[i].v = 0;
+        corner_clear(&tmp[i], v, 0, 0);
+    }
+    /* Flag bit 0x01 skips the lighting lookup. Otherwise the u16 at
+       +0x0a is one section-D index for the whole face (0x5abb4c). */
+    if (i && !(p->b[payload] & 0x01) && in_range(p, payload + 0x0a, 2)) {
+        uint16_t di = ru16(p->b + payload + 0x0a);
+        uint32_t k;
+        for (k = 0; k < i; k++) {
+            corner_set_d(p, &tmp[k], di);
+        }
     }
     {
         int rc = place_corners(p, tmp, i);
@@ -408,9 +491,10 @@ static int take_face_8001(Parse *p, uint32_t payload) {
     }
     for (i = 0; i < cnt; i++) {
         const uint8_t *c = p->b + payload + 0x14 + i * 12;
-        tmp[i].vertex = ru16(c);
-        tmp[i].u = rf32(c + 4);
-        tmp[i].v = rf32(c + 8);
+        corner_clear(&tmp[i], ru16(c), rf32(c + 4), rf32(c + 8));
+        /* The second u16 is a section-D index. Both emit loops in
+           0x5ace00 pass it to 0x5b1bc0. */
+        corner_set_d(p, &tmp[i], ru16(c + 2));
     }
     rc = place_corners(p, tmp, cnt);
     if (rc == 0) {
@@ -423,7 +507,7 @@ static int take_face_8001(Parse *p, uint32_t payload) {
 }
 
 /* Untextured polygon. Each corner is a vertex u16 and a section-D index.
-   The second u16 feeds lighting (0x5b1bc0), not the outline. */
+   Flag bit 0x01 skips the lighting lookup (0x5ac344 / 0x5ac582). */
 static int take_face_301(Parse *p, uint32_t payload) {
     uint32_t cnt, i;
     TdgCorner *tmp;
@@ -444,9 +528,10 @@ static int take_face_301(Parse *p, uint32_t payload) {
     }
     for (i = 0; i < cnt; i++) {
         const uint8_t *c = p->b + payload + 0x0c + i * 4u;
-        tmp[i].vertex = ru16(c);
-        tmp[i].u = 0;
-        tmp[i].v = 0;
+        corner_clear(&tmp[i], ru16(c), 0, 0);
+        if (!(p->b[payload] & 0x01)) {
+            corner_set_d(p, &tmp[i], ru16(c + 2));
+        }
     }
     rc = place_corners(p, tmp, cnt);
     if (rc == 0) {
@@ -483,9 +568,16 @@ static int take_face_8000(Parse *p, uint32_t payload) {
     }
     for (i = 0; i < cnt; i++) {
         const uint8_t *c = p->b + payload + 0x14 + i * 10u;
-        tmp[i].vertex = ru16(c);
-        tmp[i].u = rf32(c + 2);
-        tmp[i].v = rf32(c + 6);
+        corner_clear(&tmp[i], ru16(c), rf32(c + 2), rf32(c + 6));
+    }
+    /* Flag bit 0x01 skips lighting. Otherwise the u16 at +0x0e is one
+       section-D index for the whole face (0x5ac9ac). Corners have no
+       normal of their own. */
+    if (!(p->b[payload] & 0x01) && in_range(p, payload + 0x0e, 2)) {
+        uint16_t di = ru16(p->b + payload + 0x0e);
+        for (i = 0; i < cnt; i++) {
+            corner_set_d(p, &tmp[i], di);
+        }
     }
     rc = place_corners(p, tmp, cnt);
     if (rc == 0) {
@@ -594,6 +686,8 @@ static int walk(Parse *p, uint32_t start, int depth) {
 int tdg_load(const uint8_t *bytes, size_t size, TdgMesh *mesh, char *err, size_t err_size) {
     Parse parse;
     uint32_t at, ntex, nverts, i, table_count = 0;
+    uint32_t nnormals = 0, ndrecs = 0;
+    const uint8_t *normals = NULL, *drecs = NULL;
     uint16_t flags, stored;
     uint32_t *table = NULL;
     TdgVec *verts = NULL;
@@ -735,6 +829,8 @@ int tdg_load(const uint8_t *bytes, size_t size, TdgMesh *mesh, char *err, size_t
             set_err(err, err_size, "normal block does not fit");
             return -1;
         }
+        nnormals = nc;
+        normals = bytes + at;
         at += nc * 16;
     }
     if (at + 4 > size) {
@@ -754,6 +850,8 @@ int tdg_load(const uint8_t *bytes, size_t size, TdgMesh *mesh, char *err, size_t
             set_err(err, err_size, "corner block does not fit");
             return -1;
         }
+        ndrecs = nd;
+        drecs = bytes + at;
         at += nd * 8;
     }
 
@@ -768,6 +866,10 @@ int tdg_load(const uint8_t *bytes, size_t size, TdgMesh *mesh, char *err, size_t
     parse.capverts = nverts;
     parse.src_nverts = nverts;
     parse.ntex = ntex;
+    parse.normals = normals;
+    parse.nnormals = nnormals;
+    parse.drecs = drecs;
+    parse.ndrecs = ndrecs;
     if (walk(&parse, at, 0)) {
         free(parse.faces);
         free(parse.corners);
@@ -786,9 +888,9 @@ int tdg_load(const uint8_t *bytes, size_t size, TdgMesh *mesh, char *err, size_t
     if (parse.nfaces == 0 && (nverts == 3 || nverts == 4)) {
         TdgCorner quad[4];
         for (i = 0; i < nverts; i++) {
-            quad[i].vertex = (uint16_t)i;
-            quad[i].u = (i == 1 || i == 2) ? 1.f : 0.f;
-            quad[i].v = (i >= 2) ? 1.f : 0.f;
+            corner_clear(&quad[i], (uint16_t)i,
+                         (i == 1 || i == 2) ? 1.f : 0.f,
+                         (i >= 2) ? 1.f : 0.f);
         }
         if (add_face(&parse, 0x300, ntex ? 0 : 0xffff, quad, (uint16_t)nverts)) {
             free(parse.faces);

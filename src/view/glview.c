@@ -401,10 +401,18 @@ void gl_set_mesh(GlView *view, const TdgMesh *mesh, const Image *textures) {
             const TdgVec *p1 = &mesh->verts[c1->vertex];
             const TdgVec *p2 = &mesh->verts[c2->vertex];
             float nx, ny, nz;
-            tri_normal(p0, p1, p2, &nx, &ny, &nz);
-            push_vert(&verts[cursor++], p0, c0->u, c0->v, nx, ny, nz);
-            push_vert(&verts[cursor++], p1, c1->u, c1->v, nx, ny, nz);
-            push_vert(&verts[cursor++], p2, c2->u, c2->v, nx, ny, nz);
+            /* A stored normal is already in model space, including the
+               0x40000 rotation. The polygon normal fills a corner the
+               file did not light. Per-corner values interpolate. */
+            if (!c0->has_n || !c1->has_n || !c2->has_n) {
+                tri_normal(p0, p1, p2, &nx, &ny, &nz);
+            }
+            push_vert(&verts[cursor++], p0, c0->u, c0->v,
+                      c0->has_n ? c0->nx : nx, c0->has_n ? c0->ny : ny, c0->has_n ? c0->nz : nz);
+            push_vert(&verts[cursor++], p1, c1->u, c1->v,
+                      c1->has_n ? c1->nx : nx, c1->has_n ? c1->ny : ny, c1->has_n ? c1->nz : nz);
+            push_vert(&verts[cursor++], p2, c2->u, c2->v,
+                      c2->has_n ? c2->nx : nx, c2->has_n ? c2->ny : ny, c2->has_n ? c2->nz : nz);
             view->batches[view->nbatches - 1].count += 3;
         }
     }
