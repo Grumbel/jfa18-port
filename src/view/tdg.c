@@ -64,6 +64,8 @@ typedef struct {
     uint32_t nnormals;
     const uint8_t *drecs; /* section D, 8 bytes each */
     uint32_t ndrecs;
+    float *acolors; /* section A, three floats, loader expansion applied */
+    uint32_t nacolors;
     uint32_t dropped;
     int failed;
 } Parse;
@@ -377,9 +379,26 @@ static int normal_from_d(const Parse *p, uint16_t di, float *x, float *y, float 
 static void corner_clear(TdgCorner *c, uint16_t vertex, float u, float v) {
     c->vertex = vertex;
     c->has_n = 0;
+    c->has_rgb = 0;
     c->u = u;
     c->v = v;
     c->nx = c->ny = c->nz = 0;
+    c->r = c->g = c->b = 0;
+}
+
+/* Byte 12 == 0xff: the loader at 0x5aab00 writes byte15, byte14, byte13
+   each times the double at 0x5f8c40 (1/255). Otherwise the three floats
+   are already the color. */
+static void section_a_rgb(const uint8_t *rec, float *r, float *g, float *b) {
+    if (rec[12] == 0xff) {
+        *r = (float)rec[15] * (1.f / 255.f);
+        *g = (float)rec[14] * (1.f / 255.f);
+        *b = (float)rec[13] * (1.f / 255.f);
+    } else {
+        *r = rf32(rec);
+        *g = rf32(rec + 4);
+        *b = rf32(rec + 8);
+    }
 }
 
 static void corner_set_d(const Parse *p, TdgCorner *c, uint16_t di) {
@@ -589,6 +608,80 @@ static int take_face_8000(Parse *p, uint32_t payload) {
     return rc;
 }
 
+/* 0xf00 (0x5ad730). Flag bit 0x80 only widens a bounds box.
+   Otherwise the record is an untextured polygon. Corners at +0x0c,
+   four bytes each: a vertex and a scalar. The scalar is multiplied by
+   the float at 0x5f8a34 (1/255). These files set flag 0x02 on every
+   drawn record, which blends s * sectionA + (1 - s) * white. Byte +1
+   indexes section A. There is no section-D normal. A record with flag
+   bit 0x20 would be skipped while bit 0 of the mode dword is set.
+   None of these files set that bit, so the polygon is drawn. */
+static int take_face_f00(Parse *p, uint32_t payload) {
+    uint32_t cnt, i, ai;
+    uint8_t flags;
+    float ar, ag, ab;
+    int have_a;
+    TdgCorner *tmp;
+    int rc;
+    if (!in_range(p, payload + 0x0a, 1)) {
+        return 0;
+    }
+    flags = p->b[payload];
+    if (flags & 0x80) {
+        return 0;
+    }
+    cnt = p->b[payload + 0x0a];
+    if (cnt < 3) {
+        return 0;
+    }
+    if (!in_range(p, payload + 0x0c, cnt * 4u)) {
+        return 0;
+    }
+    have_a = 0;
+    ar = ag = ab = 1.f;
+    ai = p->b[payload + 1];
+    if (ai < p->nacolors) {
+        ar = p->acolors[ai * 3];
+        ag = p->acolors[ai * 3 + 1];
+        ab = p->acolors[ai * 3 + 2];
+        have_a = 1;
+    }
+    tmp = malloc((size_t)cnt * sizeof *tmp);
+    if (!tmp) {
+        return -1;
+    }
+    for (i = 0; i < cnt; i++) {
+        const uint8_t *c = p->b + payload + 0x0c + i * 4u;
+        float s = (float)ru16(c + 2) * (1.f / 255.f);
+        corner_clear(&tmp[i], ru16(c), 0, 0);
+        if (!have_a) {
+            continue;
+        }
+        tmp[i].has_rgb = 1;
+        if (flags & 0x08) {
+            tmp[i].r = s * ar;
+            tmp[i].g = s * ag;
+            tmp[i].b = s * ab;
+        } else if (flags & 0x02) {
+            tmp[i].r = s * ar + (1.f - s);
+            tmp[i].g = s * ag + (1.f - s);
+            tmp[i].b = s * ab + (1.f - s);
+        } else {
+            tmp[i].r = ar;
+            tmp[i].g = ag;
+            tmp[i].b = ab;
+        }
+    }
+    rc = place_corners(p, tmp, cnt);
+    if (rc == 0) {
+        rc = add_face(p, 0xf00, 0xffff, tmp, (uint16_t)cnt);
+    } else if (rc > 0) {
+        rc = 0;
+    }
+    free(tmp);
+    return rc;
+}
+
 static int walk(Parse *p, uint32_t start, int depth) {
     uint32_t at = start;
     int fresh;
@@ -625,6 +718,10 @@ static int walk(Parse *p, uint32_t start, int depth) {
             }
         } else if (typ == 0x8001) {
             if (take_face_8001(p, payload)) {
+                return -1;
+            }
+        } else if (typ == 0xf00) {
+            if (take_face_f00(p, payload)) {
                 return -1;
             }
         }
@@ -686,8 +783,8 @@ static int walk(Parse *p, uint32_t start, int depth) {
 int tdg_load(const uint8_t *bytes, size_t size, TdgMesh *mesh, char *err, size_t err_size) {
     Parse parse;
     uint32_t at, ntex, nverts, i, table_count = 0;
-    uint32_t nnormals = 0, ndrecs = 0;
-    const uint8_t *normals = NULL, *drecs = NULL;
+    uint32_t nnormals = 0, ndrecs = 0, nseca = 0;
+    const uint8_t *normals = NULL, *drecs = NULL, *seca = NULL;
     uint16_t flags, stored;
     uint32_t *table = NULL;
     TdgVec *verts = NULL;
@@ -770,6 +867,8 @@ int tdg_load(const uint8_t *bytes, size_t size, TdgMesh *mesh, char *err, size_t
             set_err(err, err_size, "section A does not fit");
             return -1;
         }
+        nseca = na;
+        seca = bytes + at;
         at += na * 16;
     }
     if (at + 4 > size) {
@@ -870,17 +969,36 @@ int tdg_load(const uint8_t *bytes, size_t size, TdgMesh *mesh, char *err, size_t
     parse.nnormals = nnormals;
     parse.drecs = drecs;
     parse.ndrecs = ndrecs;
+    if (nseca) {
+        parse.acolors = malloc((size_t)nseca * 3u * sizeof *parse.acolors);
+        if (!parse.acolors) {
+            free(parse.verts);
+            free(table);
+            free(names);
+            set_err(err, err_size, "out of memory");
+            return -1;
+        }
+        parse.nacolors = nseca;
+        for (i = 0; i < nseca; i++) {
+            section_a_rgb(seca + i * 16u,
+                          &parse.acolors[i * 3u],
+                          &parse.acolors[i * 3u + 1u],
+                          &parse.acolors[i * 3u + 2u]);
+        }
+    }
     if (walk(&parse, at, 0)) {
         free(parse.faces);
         free(parse.corners);
         free(parse.seen);
         free(parse.verts);
+        free(parse.acolors);
         free(table);
         free(names);
         set_err(err, err_size, "out of memory");
         return -1;
     }
     free(parse.seen);
+    free(parse.acolors);
     free(table);
 
     /* A splat such as BUCAMELB is four vertices and no face chunk.

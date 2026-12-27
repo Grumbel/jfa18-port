@@ -12,17 +12,21 @@ typedef struct {
 
 /* One corner of a face. u and v are present on textured faces.
    When has_n is 1, nx, ny, nz is the section-C normal the draw path
-   hands to lighting. Otherwise the viewer uses the polygon normal. */
+   hands to lighting. Otherwise the viewer uses the polygon normal.
+   When has_rgb is 1, r, g, b is the corner color. 0xf00 sets it. */
 typedef struct {
     uint16_t vertex;
     uint8_t has_n;
+    uint8_t has_rgb;
     float u, v;
     float nx, ny, nz;
+    float r, g, b;
 } TdgCorner;
 
 typedef struct {
     uint16_t kind; /* 0x301 and 0x8001 carry a normal per corner.
-                      0x300 and 0x8000 carry one normal for the face. */
+                      0x300 and 0x8000 carry one normal for the face.
+                      0xf00 carries a color per corner and no stored normal. */
     uint16_t tex;  /* index into textures, or 0xffff */
     uint32_t first;
     uint16_t count;

@@ -14,7 +14,7 @@
 #include <string.h>
 
 typedef struct {
-    float x, y, z, u, v, nx, ny, nz;
+    float x, y, z, u, v, nx, ny, nz, r, g, b;
 } Vert;
 
 typedef struct {
@@ -22,13 +22,12 @@ typedef struct {
     uint32_t count;
     GLuint tex;
     uint16_t kind;
-    float r, g, b;
 } Batch;
 
 struct GlView {
     GLuint program;
     GLint u_mode, u_center, u_yaw, u_pitch, u_scale, u_view, u_extent;
-    GLint u_tex, u_color, u_use_tex;
+    GLint u_tex, u_use_tex;
     GLuint vao, vbo;
     GLuint fbo, color, depth;
     int width, height;
@@ -53,6 +52,7 @@ static const char *VERT_SRC =
     "layout(location = 0) in vec3 a_pos;\n"
     "layout(location = 1) in vec2 a_uv;\n"
     "layout(location = 2) in vec3 a_n;\n"
+    "layout(location = 3) in vec3 a_color;\n"
     "uniform int u_mode;\n"
     "uniform vec3 u_center;\n"
     "uniform float u_yaw;\n"
@@ -62,7 +62,9 @@ static const char *VERT_SRC =
     "uniform float u_extent;\n"
     "out vec2 v_uv;\n"
     "out vec3 v_n;\n"
+    "out vec3 v_color;\n"
     "void main() {\n"
+    "    v_color = a_color;\n"
     "    if (u_mode == 1) {\n"
     "        gl_Position = vec4(a_pos.xy, 0.0, 1.0);\n"
     "        v_uv = a_uv;\n"
@@ -89,8 +91,8 @@ static const char *FRAG_SRC =
     "#version 330 core\n"
     "in vec2 v_uv;\n"
     "in vec3 v_n;\n"
+    "in vec3 v_color;\n"
     "uniform sampler2D u_tex;\n"
-    "uniform vec3 u_color;\n"
     "uniform int u_use_tex;\n"
     "uniform int u_mode;\n"
     "layout(location = 0) out vec4 frag;\n"
@@ -109,7 +111,7 @@ static const char *FRAG_SRC =
     "        shade = 0.35 + 0.65 * abs(dot(n, light));\n"
     "    }\n"
     "    if (u_use_tex != 0 && tex.a < 0.5) discard;\n"
-    "    vec3 color = u_use_tex != 0 ? tex.rgb : u_color;\n"
+    "    vec3 color = u_use_tex != 0 ? tex.rgb : v_color;\n"
     "    frag = vec4(color * shade, 1.0);\n"
     "}\n";
 
@@ -165,7 +167,7 @@ static GLuint upload_texture(const Image *image) {
 }
 
 static void push_vert(Vert *vert, const TdgVec *p, float u, float v,
-                      float nx, float ny, float nz) {
+                      float nx, float ny, float nz, float r, float g, float b) {
     vert->x = p->x;
     vert->y = p->y;
     vert->z = p->z;
@@ -174,6 +176,22 @@ static void push_vert(Vert *vert, const TdgVec *p, float u, float v,
     vert->nx = nx;
     vert->ny = ny;
     vert->nz = nz;
+    vert->r = r;
+    vert->g = g;
+    vert->b = b;
+}
+
+static void corner_rgb(const TdgCorner *c, float fr, float fg, float fb,
+                       float *r, float *g, float *b) {
+    if (c->has_rgb) {
+        *r = c->r;
+        *g = c->g;
+        *b = c->b;
+    } else {
+        *r = fr;
+        *g = fg;
+        *b = fb;
+    }
 }
 
 static void tri_normal(const TdgVec *a, const TdgVec *b, const TdgVec *c,
@@ -263,7 +281,6 @@ GlView *gl_create(char *err, size_t err_size) {
     view->u_view = glGetUniformLocation(program, "u_view");
     view->u_extent = glGetUniformLocation(program, "u_extent");
     view->u_tex = glGetUniformLocation(program, "u_tex");
-    view->u_color = glGetUniformLocation(program, "u_color");
     view->u_use_tex = glGetUniformLocation(program, "u_use_tex");
     glUseProgram(program);
     glUniform1i(view->u_tex, 0);
@@ -278,6 +295,8 @@ GlView *gl_create(char *err, size_t err_size) {
     glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, sizeof(Vert), (void *)(3 * sizeof(float)));
     glEnableVertexAttribArray(2);
     glVertexAttribPointer(2, 3, GL_FLOAT, GL_FALSE, sizeof(Vert), (void *)(5 * sizeof(float)));
+    glEnableVertexAttribArray(3);
+    glVertexAttribPointer(3, 3, GL_FLOAT, GL_FALSE, sizeof(Vert), (void *)(8 * sizeof(float)));
     glBindVertexArray(0);
     return view;
 }
@@ -368,15 +387,15 @@ void gl_set_mesh(GlView *view, const TdgMesh *mesh, const Image *textures) {
     for (i = 0; i < mesh->nfaces; i++) {
         const TdgFace *face = &mesh->faces[i];
         GLuint tex = 0;
-        float r = 70.f / 255.f, g = 110.f / 255.f, b = 150.f / 255.f;
+        float fr = 70.f / 255.f, fg = 110.f / 255.f, fb = 150.f / 255.f;
         uint16_t k;
         if (face->count < 3) {
             continue;
         }
-        if (face->kind == 0x300 || face->kind == 0x301) {
-            r = 170.f / 255.f;
-            g = 90.f / 255.f;
-            b = 60.f / 255.f;
+        if (face->kind == 0x300 || face->kind == 0x301 || face->kind == 0xf00) {
+            fr = 170.f / 255.f;
+            fg = 90.f / 255.f;
+            fb = 60.f / 255.f;
         }
         if (face->tex != 0xffff && face->tex < mesh->ntex && view->textures) {
             tex = view->textures[face->tex];
@@ -389,9 +408,6 @@ void gl_set_mesh(GlView *view, const TdgMesh *mesh, const Image *textures) {
             batch->count = 0;
             batch->tex = tex;
             batch->kind = face->kind;
-            batch->r = r;
-            batch->g = g;
-            batch->b = b;
         }
         for (k = 2; k < face->count; k++) {
             const TdgCorner *c0 = &mesh->corners[face->first];
@@ -400,19 +416,26 @@ void gl_set_mesh(GlView *view, const TdgMesh *mesh, const Image *textures) {
             const TdgVec *p0 = &mesh->verts[c0->vertex];
             const TdgVec *p1 = &mesh->verts[c1->vertex];
             const TdgVec *p2 = &mesh->verts[c2->vertex];
-            float nx, ny, nz;
+            float nx, ny, nz, r0, g0, b0, r1, g1, b1, r2, g2, b2;
             /* A stored normal is already in model space, including the
                0x40000 rotation. The polygon normal fills a corner the
-               file did not light. Per-corner values interpolate. */
+               file did not light. Per-corner values interpolate.
+               0xf00 stores a color and no normal. */
             if (!c0->has_n || !c1->has_n || !c2->has_n) {
                 tri_normal(p0, p1, p2, &nx, &ny, &nz);
             }
+            corner_rgb(c0, fr, fg, fb, &r0, &g0, &b0);
+            corner_rgb(c1, fr, fg, fb, &r1, &g1, &b1);
+            corner_rgb(c2, fr, fg, fb, &r2, &g2, &b2);
             push_vert(&verts[cursor++], p0, c0->u, c0->v,
-                      c0->has_n ? c0->nx : nx, c0->has_n ? c0->ny : ny, c0->has_n ? c0->nz : nz);
+                      c0->has_n ? c0->nx : nx, c0->has_n ? c0->ny : ny, c0->has_n ? c0->nz : nz,
+                      r0, g0, b0);
             push_vert(&verts[cursor++], p1, c1->u, c1->v,
-                      c1->has_n ? c1->nx : nx, c1->has_n ? c1->ny : ny, c1->has_n ? c1->nz : nz);
+                      c1->has_n ? c1->nx : nx, c1->has_n ? c1->ny : ny, c1->has_n ? c1->nz : nz,
+                      r1, g1, b1);
             push_vert(&verts[cursor++], p2, c2->u, c2->v,
-                      c2->has_n ? c2->nx : nx, c2->has_n ? c2->ny : ny, c2->has_n ? c2->nz : nz);
+                      c2->has_n ? c2->nx : nx, c2->has_n ? c2->ny : ny, c2->has_n ? c2->nz : nz,
+                      r2, g2, b2);
             view->batches[view->nbatches - 1].count += 3;
         }
     }
@@ -506,7 +529,8 @@ void gl_draw(GlView *view, float yaw, float pitch, float zoom, int which, int wi
         if ((batch->kind == 0x8001 || batch->kind == 0x8000) && !(which & 1)) {
             continue;
         }
-        if ((batch->kind == 0x300 || batch->kind == 0x301) && !(which & 2)) {
+        if ((batch->kind == 0x300 || batch->kind == 0x301 || batch->kind == 0xf00) &&
+            !(which & 2)) {
             continue;
         }
         if (batch->tex && !wire) {
@@ -514,7 +538,6 @@ void gl_draw(GlView *view, float yaw, float pitch, float zoom, int which, int wi
             glBindTexture(GL_TEXTURE_2D, batch->tex);
         } else {
             glUniform1i(view->u_use_tex, 0);
-            glUniform3f(view->u_color, batch->r, batch->g, batch->b);
         }
         glDrawArrays(GL_TRIANGLES, (GLint)batch->first, (GLsizei)batch->count);
     }
