@@ -1,0 +1,55 @@
+{
+  "nodes": {
+    "disc": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1798391071,
+        "narHash": "sha256-KyZfszCY/pW6Lyne8IlK7rnZ3IxEpTckuKm82ELRf2I=",
+        "path": "/home/ingo/projects/jane-fa18/trunk/Janes-Combat-Simulations-FA-18-Simulator_Win_EN_ISO-Version.zip",
+        "type": "path"
+      },
+      "original": {
+        "path": "/home/ingo/projects/jane-fa18/trunk/Janes-Combat-Simulations-FA-18-Simulator_Win_EN_ISO-Version.zip",
+        "type": "path"
+      }
+    },
+    "nixpkgs": {
+      "locked": {
+        "lastModified": 1797460341,
+        "narHash": "sha256-NxW4dvb9hbBje56jymYsBWiG0ychvcbDJknuLDnO7zE=",
+        "owner": "NixOS",
+        "repo": "nixpkgs",
+        "rev": "23bf3288d87fd6d46b0f2ef6e7050b770839f5d6",
+        "type": "github"
+      },
+      "original": {
+        "owner": "NixOS",
+        "ref": "nixos-unstable",
+        "repo": "nixpkgs",
+        "type": "github"
+      }
+    },
+    "patch": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1798389530,
+        "narHash": "sha256-7vcg5+BLApCiAWq2eF290xBun3Au/nKTXR1AybYi/s8=",
+        "path": "/home/ingo/projects/jane-fa18/trunk/Janes-Combat-Simulations-FA-18-Simulator_Patch_Win_EN.zip",
+        "type": "path"
+      },
+      "original": {
+        "path": "/home/ingo/projects/jane-fa18/trunk/Janes-Combat-Simulations-FA-18-Simulator_Patch_Win_EN.zip",
+        "type": "path"
+      }
+    },
+    "root": {
+      "inputs": {
+        "disc": "disc",
+        "nixpkgs": "nixpkgs",
+        "patch": "patch"
+      }
+    }
+  },
+  "root": "root",
+  "version": 7
+}
