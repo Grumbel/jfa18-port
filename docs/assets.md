@@ -81,9 +81,9 @@ float. It is a scalar bias, not a part index.
 
 Section C: a u32 count, then 16-byte records. The first 12 bytes are a
 normal. On the polygons this install draws, that vector is unit length.
-The last 4 bytes are 0 on many records and a plane distance on others.
-`LAND01.3DG` stores four plane equations. The viewer uses the normal for
-shading and ignores the fourth float.
+The last 4 bytes are the plane constant `w`. `0x5b1f00` evaluates
+`dot(xyz, point) - w`. `LAND01.3DG` stores four plane equations. The
+viewer shades with `xyz` and does not run that test.
 
 Section D: a u32 count, then 8-byte records. These are not a face list.
 `0x5b1bc0` takes a section-D index. Byte 0 bit `0x08` skips the record.
@@ -114,14 +114,14 @@ recurse."
 | --- | --- |
 | `0x100` | 8 bytes. The u16 at `+4` is one vertex (`0x5aec70`). A hardpoint or a light, not a polygon. Nested u16 at `+2`. |
 | `0x200` | `0x10`, or `0x14` when the stored flags word is not 0. Nested u16 at `+2`. `0x5ae1d0` fetches the vertices at `+8` and `+0xc`, then submits two computed positions. Those positions are not the two file vertices, so the viewer does not draw a line between them. |
-| `0x300` | Face. The byte at `+12` is the corner count. u16 indices start at `+14`. The stored run rounds the count up to an odd number. A u16 with bit 15 set ends the list early. When the count is even, the padding u16 is `0xbeaf`. The exe tests the sign bit. It does not compare that constant. Flag bit `0x01` skips lighting. Otherwise the u16 at `+0x0a` is one section-D index for the whole face (`0x5abb4c`), so the shade is flat. The u16 at `+8` is passed to the material gate `0x5b1f00`. |
-| `0x301` | Untextured face. The byte at `+0x0a` is the corner count. Payload is `0x0c + count * 4`. Each corner is a u16 vertex and a u16 section-D index. The draw loop passes that index to `0x5b1bc0` once per corner, unless flag bit `0x01` is set. These files never set that bit, so the shade follows the corners. Nested u16 at `+2`. |
+| `0x300` | Face. The byte at `+12` is the corner count. u16 indices start at `+14`. The stored run rounds the count up to an odd number. A u16 with bit 15 set ends the list early. When the count is even, the padding u16 is `0xbeaf`. The exe tests the sign bit. It does not compare that constant. Flag bit `0x01` skips lighting. Otherwise the u16 at `+0x0a` is one section-D index for the whole face (`0x5abb4c`), so the shade is flat. The u16 at `+8` indexes the section-C plane for `0x5b1f00`. A zero return skips the face. |
+| `0x301` | Untextured face. The byte at `+0x0a` is the corner count. Payload is `0x0c + count * 4`. Each corner is a u16 vertex and a u16 section-D index. The draw loop passes that index to `0x5b1bc0` once per corner, unless flag bit `0x01` is set. These files never set that bit, so the shade follows the corners. The u16 at `+8` is the plane index for `0x5b1f00`, and a zero return skips the face. Nested u16 at `+2`. |
 | `0x400` | Same size as `0x301`. It does not occur in these files, and the dispatcher has no arm for it. |
-| `0x504` | Same size as `0x301`: `0x0c + byte(+0x0a) * 4`. Nested u16 at `+2`. `0x5adba0` submits an untextured polygon only when bit 0 of the mode dword at `0x10bfc88` is clear. That dword is a pass id. Stores write 0 and 8 (bit 0 clear) and 9 and `0x19` (bit 0 set). One pass clears the bit for its own body and then restores the saved value. The viewer draws one picture and does not pick a pass, so these faces stay out. When the bit is clear, byte `+1` indexes the section-A color and each corner is a vertex plus a section-D index. A nonzero float at `+4` sends that index to `0x5b1d40`. |
-| `0xf00` | Same size as `0x301`. Nested u16 at `+2`. `0x5ad730` draws an untextured polygon when flag bit `0x80` is clear. In these files that byte is `0x02` on every drawn record. Corners at `+0x0c` are a u16 vertex and a u16 scalar. The scalar is multiplied by the float at `0x5f8a34` (1/255). Flag bit `0x02` blends `s * sectionA + (1 - s) * white` on that corner. Byte `+1` indexes section A. Flag bit `0x80` only widens the box at `0xc38fa8` and is not drawn. There is no section-D index, so the shade is the polygon normal. A set flag bit `0x20` would skip the record while mode bit 0 is set. These files leave that bit clear. |
-| `0x8000` | Textured face. The byte at `+0x13` is the corner count and the byte at `+0x12` selects the texture. Payload is `2 * (count * 5 + 0x0a + (count & 1))`. Corners start at `+0x14`, ten bytes each: a u16 vertex, then float u and float v. Those floats are added to a base that is 0 except in the atlas case (flag bit `0x04`). Flag bit `0x01` skips lighting. Otherwise the u16 at `+0x0e` is one section-D index for the whole face (`0x5ac9ac`). Nested u16 at `+2`. |
-| `0x8001` | Textured face. The byte at `+0x13` is the corner count (it is the top byte of the dword at `+0x10`). Payload is `0x14 + count * 12`. Each corner is a u16 vertex, a u16 section-D index, then float u and float v. Both emit loops in `0x5ace00` pass that index to `0x5b1bc0`, so the shade follows the corners. The byte at `+0x12` selects the texture record. |
-| `0x10000` | 8 bytes. Three nested u16s, at `+6`, `+0` and `+4`. |
+| `0x504` | Same size as `0x301`: `0x0c + byte(+0x0a) * 4`. Nested u16 at `+2`. `0x5adba0` submits an untextured polygon only when bit 0 of the mode dword at `0x10bfc88` is clear. That dword is a pass id. Stores write 0 and 8 (bit 0 clear) and 9 and `0x19` (bit 0 set). One pass clears the bit for its own body and then restores the saved value. The viewer draws one picture and does not pick a pass, so these faces stay out. When the bit is clear, byte `+1` indexes the section-A color and each corner is a vertex plus a section-D index. A nonzero float at `+4` sends that index to `0x5b1d40`. The u16 at `+8` is the plane test, and a zero return skips the face. |
+| `0xf00` | Same size as `0x301`. Nested u16 at `+2`. `0x5ad730` draws an untextured polygon when flag bit `0x80` is clear. In these files that byte is `0x02` on every drawn record. Corners at `+0x0c` are a u16 vertex and a u16 scalar. The scalar is multiplied by the float at `0x5f8a34` (1/255). Flag bit `0x02` blends `s * sectionA + (1 - s) * white` on that corner. Byte `+1` indexes section A. Flag bit `0x80` only widens the box at `0xc38fa8` and is not drawn. There is no section-D index, so the shade is the polygon normal. A set flag bit `0x20` would skip the record while mode bit 0 is set. These files leave that bit clear. The u16 at `+8` is the plane test, and a zero return skips the face. |
+| `0x8000` | Textured face. The byte at `+0x13` is the corner count and the byte at `+0x12` selects the texture. Payload is `2 * (count * 5 + 0x0a + (count & 1))`. Corners start at `+0x14`, ten bytes each: a u16 vertex, then float u and float v. Those floats are added to a base that is 0 except in the atlas case (flag bit `0x04`). Flag bit `0x01` skips lighting. Otherwise the u16 at `+0x0e` is one section-D index for the whole face (`0x5ac9ac`). The u16 at `+0x0c` is the plane index for `0x5b1f00`. A zero return skips the face. Nested u16 at `+2`. |
+| `0x8001` | Textured face. The byte at `+0x13` is the corner count (it is the top byte of the dword at `+0x10`). Payload is `0x14 + count * 12`. Each corner is a u16 vertex, a u16 section-D index, then float u and float v. Both emit loops in `0x5ace00` pass that index to `0x5b1bc0`, so the shade follows the corners. The byte at `+0x12` selects the texture record. The u16 at `+0x0c` is the plane index for `0x5b1f00`, and a zero return skips the face. |
+| `0x10000` | 8 bytes. Order node. Middle child at `+0`, section-C plane at `+2`, side children at `+4` and `+6`. |
 | `0x20000`, `0x50000` | `0x0c`. Nested u16 at `+0`. |
 | `0x30000`, `0x80000` | `0x1c`. Nested u16 at `+0`. |
 | `0x40000` | `0x38`. Rest placement of the nested mesh at the u16 at `+0`. The u16 at `+2` is a pivot vertex. Words at `+8`, `+0x0c` and `+0x10` are rest angles in turns of 2π/65536 (the double at `0x5f84c0`). Nine floats at `+0x14` are a 3×3. The rest matrix is that 3×3 times the Euler matrix of the three base angles (`0x5c6d00`, then `0x5c7100`). A descendant vertex becomes `pivot + M * v`. The words beside the bases are the animated limits and are not applied. |
@@ -133,6 +133,72 @@ recurse."
 
 `0x400`, `0x60000`, `0xd0000` and `0xe0000` have sizes in the loader and do
 not occur in these 533 files. Every other type in the table does.
+
+### Drawing order
+
+Each face chunk stores its own corners. The handler passes that list and
+a count to `0x5aded0`. Chunks that share a stream are visited in the
+order they are stored. After a low-type chunk is drawn, `0x5af220`
+follows the nested u16 at payload `+2` before the next sibling. The
+stream walker is `0x5b0020`. Type 0 ends a stream.
+
+`0x10000` is handled inside that walker. It does not use the handler
+table at `0x619f30`. Every other type does. The table index is
+`(type >> 16) & 0xf`, and the handler returns the pointer of the next
+chunk.
+
+The payload is four u16s. `+0` is the middle child, `+2` is a section-C
+index, and `+4` and `+6` are the two sides. A zero word is not followed.
+When both side words are zero, only the middle child is followed. A walk
+with no depth cap finds 43620 of these nodes, in 446 of the 533 files,
+and none of them has both side words clear. 22796 have both sides, 15713
+have only `+6`, and 5111 have only `+4`. The middle word is zero on 2141.
+The viewer's depth limit of 12 reaches 39945 of the nodes.
+
+When a side word is set, the walker calls `0x5b1f00` with the word
+at `+2`. A zero return draws `+4`, then `+0`, then `+6`. Any other return
+draws `+6`, then `+0`, then `+4`. Both sides are drawn. The call chooses
+which side comes first, and the middle child stays between them. The
+walker then continues at the next chunk in the same stream. Each child
+is resolved from the payload through `ds:0xc39840`.
+
+`0x5b1f00` reads one section-C record as a plane. The draw context is the
+pointer at `ds:0xc39838`. Its first dword is the mesh, and section C is
+at mesh `+0x22`. The value is `dot(xyz, point) - w`. The point is the
+vec3 at draw-context `+0xb0`, `+0xb4` and `+0xb8`. The compare is `fldz`
+then `fcompp`. The status mask `0x4500` is zero only when the value is
+negative, and that case returns 0. A zero or positive value returns 1.
+An unordered compare returns 1 as well. The address of the plane record
+is stored at `ds:0xc38e48`.
+
+The side is cached on the draw context. The dword at `+0x100` points at
+one byte per plane index: bit `0x02` means the test has run, and bit
+`0x04` is set for the nonzero return. The dword at `+0x104` points at
+the stored float, with stride 8. A hit returns `byte & 4`. Callers test
+that the same way they test a fresh return.
+
+The same function gates a polygon. A zero return skips that face. The
+index is the u16 at payload `+8` on `0x300`, `0x301`, `0x504` and `0xf00`,
+and the u16 at payload `+0x0c` on `0x8000` and `0x8001`. An order node
+does not drop a side.
+
+Every order-node index falls inside section C. `xyz` is unit length on
+41380 of them. The other 2240 are shorter, often `0.707` or `0.5`. The
+fourth float is nonzero on 41857. The polygon plane indices are in range, those records are unit length,
+and their fourth float is usually a distance. On `LAND01.3DG` the four quads index the four
+plane records.
+
+The point is not a field in the mesh. The stores at `0x589848`,
+`0x589866` and `0x589884` write it as the first vector of nine floats
+at draw-context `+0xb0` through `+0xd0`. Those nine floats are copied to
+`ds:0x6ffc9c`, and the six dwords at `+0x50` are copied to `ds:0x6ffc48`.
+Doubles at `+0x80`, `+0x88` and `+0x90` are stored as floats at
+`ds:0x6ffc90`, `0x6ffc94` and `0x6ffc98`. The routine was entered
+mid-body, so the point is not tied to a named source.
+
+The viewer follows `+6`, then `+0`, then `+4` on every order node. That
+is the order of a nonzero return. It draws a face the plane test would
+skip. Opaque meshes are separated by the depth test `GL_LESS`.
 
 ### What is drawn
 
@@ -192,6 +258,10 @@ stored color of that index is not always black.
 `SRAD02B.3DG` is one of them: five vertices, a section D strip, and no
 polygon.
 
+The plane-test point is the vec3 at draw-context `+0xb0`. It is written
+with the 3×3 at `+0xb0` through `+0xd0`. The routine's entry was not
+found, so that vector has no named source.
+
 Also left out of the viewer on purpose:
 
 * Section A on `0x301` and `0x8000`. The table is expanded, and `0xf00`
@@ -215,11 +285,14 @@ Also left out of the viewer on purpose:
   filled in as a polygon.
 * `0x30000`. It carries the same angle words as `0x40000` and no 3×3. It
   is not applied. `0x70000` is runtime part state, not a bind pose.
+* The `0x10000` side order and the polygon skip in `0x5b1f00`. The viewer
+  follows `+6`, then `+0`, then `+4`, and it draws every face that passes
+  the other checks.
 * A second pass after the polygon is submitted, taken only when the global
   at `0xc3935c` is set. On an `0x301`, an `0x504` and an `0xf00` it
   transforms the section-C record indexed by the word at `+8`. On an
-  `0x8000` the index is the word at `+0x0c`. The ordinary shade does not
-  use that path.
+  `0x8000` the index is the word at `+0x0c`. That record is the one
+  `0x5b1f00` tested. The ordinary shade does not use that path.
 * The animated limits on a `0x40000` node. The picture is the rest pose.
 * 266 vertices of `F18ED.3DG` and 56 of `AEND01B.3DG` belong to no drawn
   polygon. They are not fanned into faces.

@@ -751,6 +751,8 @@ static int walk(Parse *p, uint32_t start, int depth) {
                 }
             }
         } else if (typ == 0x10000) {
+            /* 0x5b0020 draws +6, +0, +4 when 0x5b1f00 returns nonzero,
+               and swaps the two sides when it returns zero. */
             static const uint32_t offs[3] = {6, 0, 4};
             for (i = 0; i < 3; i++) {
                 uint16_t val;
