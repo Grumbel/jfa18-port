@@ -147,8 +147,29 @@ wine regedit /s "$display_reg"
 wineserver -w
 
 cd "$game" || exit 1
-echo "jane-fa18: prefix $WINEPREFIX"
-echo "jane-fa18: window ${desktop}"
+
+# The Nix store copy is read-only. Pilots, squadron careers, and logs are
+# written under the game directory inside this prefix.
+note() {
+  printf 'jane-fa18: %-9s %s\n' "$1" "$2"
+}
+note prefix "$WINEPREFIX"
+note game "$game"
+note pilots "$game/Resource/PILOTS"
+note squadrons "$game/Resource/SQUADRON"
+note log "$game/Resource/f18dev.log"
+note window "$desktop"
+if [ "$use_gamescope" -eq 1 ]; then
+  if [ -n "$output" ]; then
+    note scale "${scaler}/${filter}, window ${output}"
+  else
+    note scale "${scaler}/${filter}, fullscreen"
+  fi
+  note keys "Super+F fullscreen, Super+G grab keyboard, Super+N nearest, Super+B bilinear"
+else
+  note scale "off"
+fi
+note sim "P pause, G gear, F1 cockpit, F8 chase, Alt+S screenshot"
 
 # The sim's timing loop misbehaves when it is scheduled across cores.
 # Gamescope stays off that pin so scaling is not stuck behind the sim.
@@ -158,16 +179,13 @@ if [ "$use_gamescope" -eq 1 ]; then
   gs=(gamescope -w "$desktop_w" -h "$desktop_h" -F "$filter" -S "$scaler")
   if [ -n "$output" ]; then
     gs+=(-W "$output_w" -H "$output_h")
-    echo "jane-fa18: gamescope ${scaler}/${filter} window ${output}"
   else
     gs+=(-f)
-    echo "jane-fa18: gamescope ${scaler}/${filter} fullscreen"
   fi
   # errexit would skip wineserver -w when the sim exits non-zero.
   status=0
   "${gs[@]}" -- "${launch[@]}" || status=$?
 else
-  echo "jane-fa18: gamescope off"
   status=0
   "${launch[@]}" || status=$?
 fi
