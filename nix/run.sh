@@ -67,17 +67,15 @@ if [ "$(cat "$marker" 2>/dev/null || true)" != "$FA18_DATA" ]; then
   mkdir -p "$WINEPREFIX/drive_c"
   mv "$stage" "$game"
   printf '%s\n' "$FA18_DATA" > "$marker"
-  rm -f "$prefix/reg-imported"
 fi
 
 install -m644 "$FA18_DDRAW" "$game/ddraw.dll"
 
-if [ ! -e "$prefix/reg-imported" ]; then
-  echo "jane-fa18: writing registry paths"
-  wine regedit /s "$FA18_REG"
-  wineserver -w
-  touch "$prefix/reg-imported"
-fi
+# Re-applied on every launch. An existing prefix otherwise keeps the paths
+# from the first import, including a wrong textures directory.
+echo "jane-fa18: writing registry paths"
+wine regedit /s "$FA18_REG"
+wineserver -w
 
 # Re-applied on every launch. The game then resizes this desktop to the
 # mode it picks.

@@ -1,5 +1,8 @@
 REGEDIT4
 
+; "textures" is the effect-sprite directory. Those PCX files live in
+; Ncape\OBJECTS. Terrain palettes (skypal.pcx and the rest) use "terrain".
+
 [HKEY_LOCAL_MACHINE\Software\Jane's Combat Simulations]
 
 [HKEY_LOCAL_MACHINE\Software\Jane's Combat Simulations\F18]
@@ -20,7 +23,7 @@ REGEDIT4
 "resource"="C:\\FA-18\\Resource\\"
 "sound"="C:\\FA-18\\Sound\\"
 "terrain"="C:\\FA-18\\Ncape\\"
-"textures"="C:\\FA-18\\Ncape\\"
+"textures"="C:\\FA-18\\Ncape\\OBJECTS\\"
 "training"="C:\\FA-18\\Training\\"
 "wrapper"="C:\\FA-18\\Wrapper\\"
 
@@ -42,7 +45,7 @@ REGEDIT4
 "resource"="C:\\FA-18\\Resource\\"
 "sound"="C:\\FA-18\\Sound\\"
 "terrain"="C:\\FA-18\\Ncape\\"
-"textures"="C:\\FA-18\\Ncape\\"
+"textures"="C:\\FA-18\\Ncape\\OBJECTS\\"
 "training"="C:\\FA-18\\Training\\"
 "wrapper"="C:\\FA-18\\Wrapper\\"
 
@@ -66,7 +69,7 @@ REGEDIT4
 "resource"="C:\\FA-18\\Resource\\"
 "sound"="C:\\FA-18\\Sound\\"
 "terrain"="C:\\FA-18\\Ncape\\"
-"textures"="C:\\FA-18\\Ncape\\"
+"textures"="C:\\FA-18\\Ncape\\OBJECTS\\"
 "training"="C:\\FA-18\\Training\\"
 "wrapper"="C:\\FA-18\\Wrapper\\"
 
@@ -88,6 +91,6 @@ REGEDIT4
 "resource"="C:\\FA-18\\Resource\\"
 "sound"="C:\\FA-18\\Sound\\"
 "terrain"="C:\\FA-18\\Ncape\\"
-"textures"="C:\\FA-18\\Ncape\\"
+"textures"="C:\\FA-18\\Ncape\\OBJECTS\\"
 "training"="C:\\FA-18\\Training\\"
 "wrapper"="C:\\FA-18\\Wrapper\\"
