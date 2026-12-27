@@ -65,7 +65,14 @@
       });
       jane-fa18 = pkgs.writeShellApplication {
         name = "jane-fa18";
-        runtimeInputs = [ pkgs.wineWow64Packages.stable pkgs.util-linux pkgs.coreutils ];
+        # Gamescope scales the virtual desktop. The game window is one host
+        # pixel per game pixel, and the menus are 640x480.
+        runtimeInputs = [
+          pkgs.wineWow64Packages.stable
+          pkgs.gamescope
+          pkgs.util-linux
+          pkgs.coreutils
+        ];
         runtimeEnv = {
           FA18_DATA = "${data}";
           FA18_DDRAW = "${ddraw}/ddraw.dll";

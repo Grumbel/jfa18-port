@@ -6,6 +6,7 @@
 # WINEPREFIX already pointing at ~/.wine cannot pull this process into it.
 # The sim asks the display for its own mode; explorer's virtual desktop
 # keeps that inside a window instead of changing the host resolution.
+# Gamescope scales that window. The desktop size is the nested screen.
 
 : "${FA18_DATA:?}"
 : "${FA18_DDRAW:?}"
@@ -28,15 +29,68 @@ export WINEDEBUG="${FA18_WINEDEBUG:--all}"
 # ddraw is the patched copy beside F18.exe: the menus attach a clipper before
 # giving it a window, and stock Wine then draws behind that white window.
 export WINEDLLOVERRIDES="mscoree,mshtml=;ddraw=n,b"
-# Menus are 640x480. 1024x768 leaves room for the sim without filling the host.
+# Menus are 640x480. 1024x768 leaves room for the sim. Gamescope uses this
+# as the nested screen and scales the window the game actually opens.
 desktop="${FA18_DESKTOP:-1024x768}"
-case "$desktop" in
-  *x*) ;;
+desktop_w="${desktop%x*}"
+desktop_h="${desktop#*x}"
+case "$desktop_w" in
+  ''|*[!0-9]*) desktop_w="" ;;
+esac
+case "$desktop_h" in
+  ''|*[!0-9]*) desktop_h="" ;;
+esac
+if [ -z "$desktop_w" ] || [ -z "$desktop_h" ] || [ "$desktop" != "${desktop_w}x${desktop_h}" ]; then
+  echo "jane-fa18: FA18_DESKTOP must look like 1024x768, got '$desktop'" >&2
+  exit 1
+fi
+
+# Without Gamescope the window is one host pixel per game pixel.
+# FA18_GAMESCOPE=0 leaves it that way. The scaler fits the 4:3 mode in
+# the output; nearest keeps the pixels sharp. FA18_GAMESCOPE_OUTPUT
+# (for example 1920x1440) asks for a window of that size. Unset is
+# fullscreen, and the output size then follows the monitor.
+case "${FA18_GAMESCOPE:-1}" in
+  0|no|false) use_gamescope=0 ;;
+  1|yes|true) use_gamescope=1 ;;
   *)
-    echo "jane-fa18: FA18_DESKTOP must look like 1024x768, got '$desktop'" >&2
+    echo "jane-fa18: FA18_GAMESCOPE must be 0 or 1, got '${FA18_GAMESCOPE}'" >&2
     exit 1
     ;;
 esac
+filter="${FA18_GAMESCOPE_FILTER:-nearest}"
+scaler="${FA18_GAMESCOPE_SCALER:-fit}"
+output="${FA18_GAMESCOPE_OUTPUT:-}"
+if [ "$use_gamescope" -eq 1 ]; then
+  case "$filter" in
+    linear|nearest|fsr|nis|pixel|sgsr) ;;
+    *)
+      echo "jane-fa18: FA18_GAMESCOPE_FILTER must be linear, nearest, fsr, nis, pixel, or sgsr, got '$filter'" >&2
+      exit 1
+      ;;
+  esac
+  case "$scaler" in
+    auto|integer|fit|fill|stretch) ;;
+    *)
+      echo "jane-fa18: FA18_GAMESCOPE_SCALER must be auto, integer, fit, fill, or stretch, got '$scaler'" >&2
+      exit 1
+      ;;
+  esac
+  if [ -n "$output" ]; then
+    output_w="${output%x*}"
+    output_h="${output#*x}"
+    case "$output_w" in
+      ''|*[!0-9]*) output_w="" ;;
+    esac
+    case "$output_h" in
+      ''|*[!0-9]*) output_h="" ;;
+    esac
+    if [ -z "$output_w" ] || [ -z "$output_h" ] || [ "$output" != "${output_w}x${output_h}" ]; then
+      echo "jane-fa18: FA18_GAMESCOPE_OUTPUT must look like 1920x1440, got '$output'" >&2
+      exit 1
+    fi
+  fi
+fi
 
 libpath=""
 for d in /run/opengl-driver/lib /run/opengl-driver-32/lib; do
@@ -95,8 +149,27 @@ wineserver -w
 cd "$game" || exit 1
 echo "jane-fa18: prefix $WINEPREFIX"
 echo "jane-fa18: window ${desktop}"
+
 # The sim's timing loop misbehaves when it is scheduled across cores.
-taskset -c 0 wine explorer "/desktop=fa18,${desktop}" F18.exe "$@"
-status=$?
+# Gamescope stays off that pin so scaling is not stuck behind the sim.
+launch=(taskset -c 0 wine explorer "/desktop=fa18,${desktop}" F18.exe "$@")
+
+if [ "$use_gamescope" -eq 1 ]; then
+  gs=(gamescope -w "$desktop_w" -h "$desktop_h" -F "$filter" -S "$scaler")
+  if [ -n "$output" ]; then
+    gs+=(-W "$output_w" -H "$output_h")
+    echo "jane-fa18: gamescope ${scaler}/${filter} window ${output}"
+  else
+    gs+=(-f)
+    echo "jane-fa18: gamescope ${scaler}/${filter} fullscreen"
+  fi
+  # errexit would skip wineserver -w when the sim exits non-zero.
+  status=0
+  "${gs[@]}" -- "${launch[@]}" || status=$?
+else
+  echo "jane-fa18: gamescope off"
+  status=0
+  "${launch[@]}" || status=$?
+fi
 wineserver -w || true
 exit "$status"
