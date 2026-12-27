@@ -14,7 +14,8 @@ typedef struct {
 void image_free(Image *image);
 
 /* Decodes PCX (8-bit or 24-bit), uncompressed BMP (8-bit or 24-bit),
-   and uncompressed TGA (24-bit or 32-bit). Returns 0 on success. */
+   and uncompressed TGA (24-bit or 32-bit). On an 8-bit PCX, palette
+   index 0 is transparent. Returns 0 on success. */
 int image_load_file(const char *path, Image *image, char *err, size_t err_size);
 int image_load_mem(const uint8_t *bytes, size_t size, Image *image, char *err, size_t err_size);
 

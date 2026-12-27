@@ -95,8 +95,10 @@ static const char *FRAG_SRC =
     "uniform int u_mode;\n"
     "layout(location = 0) out vec4 frag;\n"
     "void main() {\n"
+    "    vec4 tex = texture(u_tex, v_uv);\n"
     "    if (u_mode == 1) {\n"
-    "        frag = vec4(texture(u_tex, v_uv).rgb, 1.0);\n"
+    "        if (tex.a < 0.5) discard;\n"
+    "        frag = vec4(tex.rgb, 1.0);\n"
     "        return;\n"
     "    }\n"
     "    float len = length(v_n);\n"
@@ -106,7 +108,8 @@ static const char *FRAG_SRC =
     "        vec3 light = normalize(vec3(0.4, 0.8, 0.45));\n"
     "        shade = 0.35 + 0.65 * abs(dot(n, light));\n"
     "    }\n"
-    "    vec3 color = u_use_tex != 0 ? texture(u_tex, v_uv).rgb : u_color;\n"
+    "    if (u_use_tex != 0 && tex.a < 0.5) discard;\n"
+    "    vec3 color = u_use_tex != 0 ? tex.rgb : u_color;\n"
     "    frag = vec4(color * shade, 1.0);\n"
     "}\n";
 

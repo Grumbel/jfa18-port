@@ -160,7 +160,9 @@ stay blank. They are towers, lights and radars, and they have no `0x300`,
 
 Pictures are PCX (8-bit, one plane, palette marker 12), uncompressed BMP
 (8-bit or 24-bit), and uncompressed TGA (24-bit or 32-bit). The viewer
-fits them in the window.
+fits them in the window. On an 8-bit PCX, palette index 0 is transparent.
+That is the background around a wheel, a crater, and an insignia. The
+stored color of that index is not always black.
 
 ### Still unknown
 
