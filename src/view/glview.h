@@ -1,0 +1,31 @@
+/* SPDX-FileCopyrightText: Ingo Ruhnke <grumbel@gmail.com> */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+#ifndef FA18_GLVIEW_H
+#define FA18_GLVIEW_H
+
+#include "image.h"
+#include "tdg.h"
+
+#include <stddef.h>
+
+typedef struct GlView GlView;
+
+/* An OpenGL 3.3 core context must already be current. */
+GlView *gl_create(char *err, size_t err_size);
+void gl_destroy(GlView *view);
+
+/* 0 on success. Draws land in this framebuffer, then blit to the window. */
+int gl_resize(GlView *view, int width, int height, char *err, size_t err_size);
+
+void gl_set_mesh(GlView *view, const TdgMesh *mesh, const Image *textures);
+void gl_set_image(GlView *view, const Image *image);
+
+/* which: bit 0 draws 0x8001 faces, bit 1 draws 0x300 faces.
+   wire draws edges instead of filled triangles. */
+void gl_draw(GlView *view, float yaw, float pitch, float zoom, int which, int wire);
+
+/* Top row first, tightly packed RGB. The buffer is width * height * 3. */
+int gl_read_rgb(const GlView *view, uint8_t *rgb);
+void gl_present(const GlView *view, int window_w, int window_h);
+
+#endif

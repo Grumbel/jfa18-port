@@ -87,10 +87,32 @@
           platforms = [ "x86_64-linux" ];
         };
       };
+      fa18view = pkgs.stdenv.mkDerivation {
+        pname = "fa18view";
+        version = "0.1.0";
+        src = ./.;
+        strictDeps = true;
+        nativeBuildInputs = [ pkgs.pkg-config ];
+        buildInputs = [ pkgs.sdl3 pkgs.libepoxy ];
+        buildPhase = ''
+          gcc -O2 -Wall -Wextra -o fa18view \
+            src/view/tdg.c src/view/image.c src/view/glview.c src/view/main.c \
+            $(pkg-config --cflags --libs sdl3 epoxy) -lm
+        '';
+        installPhase = ''
+          mkdir -p $out/bin
+          cp fa18view $out/bin/
+        '';
+        meta = {
+          description = "Viewer for Jane's F/A-18 .3dg meshes and pictures";
+          license = pkgs.lib.licenses.gpl3Plus;
+          platforms = [ "x86_64-linux" ];
+        };
+      };
     in {
       packages.${system} = {
         default = jane-fa18;
-        inherit jane-fa18;
+        inherit jane-fa18 fa18view;
         jane-fa18-data = data;
         jane-fa18-ddraw = ddraw;
       };
@@ -102,6 +124,10 @@
           pkgs.p7zip
           pkgs.unzip
           pkgs.python3
+          pkgs.gcc
+          pkgs.pkg-config
+          pkgs.sdl3
+          pkgs.libepoxy
         ];
       };
     };

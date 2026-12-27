@@ -1,0 +1,616 @@
+/* SPDX-FileCopyrightText: Ingo Ruhnke <grumbel@gmail.com> */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+
+/* fa18view — look at Jane's F/A-18 meshes and pictures.
+   Drag to turn a mesh. The wheel zooms. Left and Right step through
+   the directory. 1, 2 and 3 choose the face set. W toggles wireframe.
+   T switches between both face sets and the textured set. */
+
+#include "glview.h"
+#include "image.h"
+#include "tdg.h"
+
+#include <SDL3/SDL.h>
+#include <ctype.h>
+#include <dirent.h>
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+
+static int ends_with(const char *name, const char *ext) {
+    size_t n = strlen(name), e = strlen(ext);
+    size_t i;
+    if (n < e) {
+        return 0;
+    }
+    for (i = 0; i < e; i++) {
+        if (tolower((unsigned char)name[n - e + i]) != tolower((unsigned char)ext[i])) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+static int is_mesh(const char *name) { return ends_with(name, ".3dg"); }
+static int is_picture(const char *name) {
+    return ends_with(name, ".pcx") || ends_with(name, ".bmp") || ends_with(name, ".tga");
+}
+
+static int cmp_str(const void *a, const void *b) {
+    return strcasecmp(*(char *const *)a, *(char *const *)b);
+}
+
+static int collect(const char *dir, char ***out, int pictures_too) {
+    DIR *d = opendir(dir);
+    struct dirent *ent;
+    char **list = NULL;
+    int n = 0, cap = 0;
+    if (!d) {
+        return -1;
+    }
+    while ((ent = readdir(d))) {
+        char *copy;
+        if (!is_mesh(ent->d_name) && !(pictures_too && is_picture(ent->d_name))) {
+            continue;
+        }
+        if (n == cap) {
+            char **grown;
+            int k;
+            cap = cap ? cap * 2 : 64;
+            grown = realloc(list, (size_t)cap * sizeof *list);
+            if (!grown) {
+                for (k = 0; k < n; k++) {
+                    free(list[k]);
+                }
+                free(list);
+                closedir(d);
+                return -1;
+            }
+            list = grown;
+        }
+        copy = malloc(strlen(dir) + strlen(ent->d_name) + 2);
+        if (!copy) {
+            int k;
+            for (k = 0; k < n; k++) {
+                free(list[k]);
+            }
+            free(list);
+            closedir(d);
+            return -1;
+        }
+        sprintf(copy, "%s/%s", dir, ent->d_name);
+        list[n++] = copy;
+    }
+    closedir(d);
+    qsort(list, (size_t)n, sizeof *list, cmp_str);
+    *out = list;
+    return n;
+}
+
+static char *read_file(const char *path, size_t *size) {
+    FILE *f = fopen(path, "rb");
+    long len;
+    char *buf;
+    if (!f) {
+        return NULL;
+    }
+    if (fseek(f, 0, SEEK_END) || (len = ftell(f)) < 0 || fseek(f, 0, SEEK_SET)) {
+        fclose(f);
+        return NULL;
+    }
+    buf = malloc((size_t)len + 1);
+    if (!buf) {
+        fclose(f);
+        return NULL;
+    }
+    if (fread(buf, 1, (size_t)len, f) != (size_t)len) {
+        free(buf);
+        fclose(f);
+        return NULL;
+    }
+    fclose(f);
+    buf[len] = 0;
+    *size = (size_t)len;
+    return buf;
+}
+
+static void dirname_of(const char *path, char *dir, size_t n) {
+    const char *slash = strrchr(path, '/');
+    size_t len;
+    if (!slash) {
+        snprintf(dir, n, ".");
+        return;
+    }
+    len = (size_t)(slash - path);
+    if (len >= n) {
+        len = n - 1;
+    }
+    if (len == 0) {
+        snprintf(dir, n, "/");
+        return;
+    }
+    memcpy(dir, path, len);
+    dir[len] = 0;
+}
+
+static int same_name(const char *a, const char *b) {
+    while (*a && *b) {
+        if (tolower((unsigned char)*a) != tolower((unsigned char)*b)) {
+            return 0;
+        }
+        a++;
+        b++;
+    }
+    return *a == 0 && *b == 0;
+}
+
+static void load_textures(const char *mesh_path, const TdgMesh *mesh, Image *textures) {
+    char dir[1024];
+    char **files = NULL;
+    int nfiles, i, t;
+    dirname_of(mesh_path, dir, sizeof dir);
+    nfiles = collect(dir, &files, 1);
+    for (t = 0; t < (int)mesh->ntex; t++) {
+        char err[128];
+        memset(&textures[t], 0, sizeof textures[t]);
+        if (!mesh->textures[t][0]) {
+            continue;
+        }
+        for (i = 0; i < nfiles; i++) {
+            const char *base = strrchr(files[i], '/');
+            base = base ? base + 1 : files[i];
+            if (!same_name(base, mesh->textures[t])) {
+                continue;
+            }
+            if (image_load_file(files[i], &textures[t], err, sizeof err)) {
+                fprintf(stderr, "%s: %s\n", files[i], err);
+            }
+            break;
+        }
+    }
+    for (i = 0; i < nfiles; i++) {
+        free(files[i]);
+    }
+    free(files);
+}
+
+static int write_ppm(const char *path, const uint8_t *rgb, int w, int h) {
+    FILE *f = fopen(path, "wb");
+    if (!f) {
+        return -1;
+    }
+    fprintf(f, "P6\n%d %d\n255\n", w, h);
+    if (fwrite(rgb, 1, (size_t)w * (size_t)h * 3, f) != (size_t)w * (size_t)h * 3) {
+        fclose(f);
+        return -1;
+    }
+    fclose(f);
+    return 0;
+}
+
+static float max_radius(const TdgMesh *mesh) {
+    float m = 0;
+    uint32_t i;
+    for (i = 0; i < mesh->nverts; i++) {
+        float r = mesh->verts[i].x * mesh->verts[i].x +
+                  mesh->verts[i].y * mesh->verts[i].y +
+                  mesh->verts[i].z * mesh->verts[i].z;
+        if (r > m) {
+            m = r;
+        }
+    }
+    return sqrtf(m);
+}
+
+static int check_dir(const char *dir) {
+    char **files = NULL;
+    int n, i, bad = 0, empty = 0, faces = 0;
+    n = collect(dir, &files, 0);
+    if (n < 0) {
+        fprintf(stderr, "cannot read %s\n", dir);
+        return 1;
+    }
+    for (i = 0; i < n; i++) {
+        size_t sz = 0;
+        char *bytes = read_file(files[i], &sz);
+        TdgMesh mesh;
+        char err[160];
+        float ratio;
+        const char *base = strrchr(files[i], '/');
+        base = base ? base + 1 : files[i];
+        if (!bytes || tdg_load((uint8_t *)bytes, sz, &mesh, err, sizeof err)) {
+            fprintf(stderr, "%s: %s\n", base, bytes ? err : "read failed");
+            bad++;
+            free(bytes);
+            continue;
+        }
+        ratio = mesh.radius > 0 ? max_radius(&mesh) / mesh.radius : 0;
+        if (mesh.nverts && (ratio < 0.95f || ratio > 1.08f)) {
+            fprintf(stderr, "%s: radius %.5f vs farthest vertex %.5f\n",
+                    base, mesh.radius, max_radius(&mesh));
+            bad++;
+        }
+        if (mesh.dropped) {
+            fprintf(stderr, "%s: %u faces had an index past the vertex list\n",
+                    base, mesh.dropped);
+            bad++;
+        }
+        if (!mesh.nfaces) {
+            empty++;
+            printf("  no faces: %s (%u verts)\n", base, mesh.nverts);
+        }
+        faces += (int)mesh.nfaces;
+        tdg_free(&mesh);
+        free(bytes);
+    }
+    printf("%d meshes, %d failed, %d with no faces, %d faces kept\n",
+           n, bad, empty, faces);
+    for (i = 0; i < n; i++) {
+        free(files[i]);
+    }
+    free(files);
+    return bad ? 1 : 0;
+}
+
+static void usage(void) {
+    fprintf(stderr,
+            "Usage: fa18view [--shot FILE] [--size WxH] [--yaw DEG] [--pitch DEG]\n"
+            "                [--zoom N] [--wire] [--check] FILE-OR-DIRECTORY\n"
+            "\n"
+            "Shows a .3dg mesh or a .pcx, .bmp or .tga picture from a Jane's\n"
+            "F/A-18 install. A directory opens the first mesh; Left and Right\n"
+            "move through the files there. Drag to orbit, the wheel zooms.\n"
+            "Keys 1, 2 and 3 pick the face set, W draws edges, and T switches\n"
+            "between both face sets and the textured set.\n"
+            "\n"
+            "  --shot FILE     Write one PPM and do not open a window\n"
+            "  --size WxH      Picture size, by default 800x600\n"
+            "  --yaw DEG       Turn around Y, by default 34\n"
+            "  --pitch DEG     Look down, by default 26\n"
+            "  --zoom N        Frame scale, by default 1\n"
+            "  --wire          Draw edges\n"
+            "  --faces 1|2|3   1 textured faces, 2 plain faces, 3 both (default)\n"
+            "  --check         Parse every .3dg in a directory and report mismatches\n");
+}
+
+typedef struct {
+    TdgMesh mesh;
+    Image *textures;
+    Image picture;
+    int is_picture;
+    char title[256];
+} View;
+
+static void view_clear(View *v) {
+    uint32_t i;
+    if (v->textures) {
+        for (i = 0; i < v->mesh.ntex; i++) {
+            image_free(&v->textures[i]);
+        }
+        free(v->textures);
+    }
+    tdg_free(&v->mesh);
+    image_free(&v->picture);
+    memset(v, 0, sizeof *v);
+}
+
+static int view_load(View *v, const char *path) {
+    size_t sz = 0;
+    char *bytes;
+    char err[160];
+    const char *base = strrchr(path, '/');
+    base = base ? base + 1 : path;
+    view_clear(v);
+    bytes = read_file(path, &sz);
+    if (!bytes) {
+        fprintf(stderr, "%s: cannot read\n", path);
+        return -1;
+    }
+    if (is_picture(path)) {
+        if (image_load_mem((uint8_t *)bytes, sz, &v->picture, err, sizeof err)) {
+            fprintf(stderr, "%s: %s\n", base, err);
+            free(bytes);
+            return -1;
+        }
+        v->is_picture = 1;
+        snprintf(v->title, sizeof v->title, "%s  %dx%d", base, v->picture.w, v->picture.h);
+    } else {
+        uint32_t n8 = 0, n3 = 0, i;
+        if (tdg_load((uint8_t *)bytes, sz, &v->mesh, err, sizeof err)) {
+            fprintf(stderr, "%s: %s\n", base, err);
+            free(bytes);
+            return -1;
+        }
+        v->textures = calloc(v->mesh.ntex ? v->mesh.ntex : 1, sizeof *v->textures);
+        if (v->mesh.ntex) {
+            load_textures(path, &v->mesh, v->textures);
+        }
+        for (i = 0; i < v->mesh.nfaces; i++) {
+            if (v->mesh.faces[i].kind == 0x8001) n8++;
+            else n3++;
+        }
+        snprintf(v->title, sizeof v->title,
+                 "%s  %u verts  %u textured faces  %u plain faces",
+                 base, v->mesh.nverts, n8, n3);
+        printf("%s\n", v->title);
+        if (v->mesh.ntex) {
+            printf("  textures:");
+            for (i = 0; i < v->mesh.ntex; i++) {
+                printf(" %s", v->mesh.textures[i]);
+            }
+            printf("\n");
+        }
+    }
+    free(bytes);
+    return 0;
+}
+
+static void upload_view(GlView *gl, const View *view) {
+    if (view->is_picture) {
+        gl_set_image(gl, &view->picture);
+    } else {
+        gl_set_mesh(gl, &view->mesh, view->textures);
+    }
+}
+
+int main(int argc, char **argv) {
+    const char *path = NULL;
+    const char *shot = NULL;
+    int width = 800, height = 600;
+    float yaw = 34.f * 3.14159265f / 180.f;
+    float pitch = 26.f * 3.14159265f / 180.f;
+    float zoom = 1.f;
+    int wire = 0, which = 3, check = 0;
+    int i;
+    for (i = 1; i < argc; i++) {
+        if (!strcmp(argv[i], "-h") || !strcmp(argv[i], "--help")) {
+            usage();
+            return 0;
+        } else if (!strcmp(argv[i], "--shot") && i + 1 < argc) {
+            shot = argv[++i];
+        } else if (!strcmp(argv[i], "--size") && i + 1 < argc) {
+            if (sscanf(argv[++i], "%dx%d", &width, &height) != 2 ||
+                width < 16 || height < 16 || width > 4096 || height > 4096) {
+                fprintf(stderr, "size must be WxH, from 16 to 4096\n");
+                return 1;
+            }
+        } else if (!strcmp(argv[i], "--yaw") && i + 1 < argc) {
+            yaw = (float)atof(argv[++i]) * 3.14159265f / 180.f;
+        } else if (!strcmp(argv[i], "--pitch") && i + 1 < argc) {
+            pitch = (float)atof(argv[++i]) * 3.14159265f / 180.f;
+        } else if (!strcmp(argv[i], "--zoom") && i + 1 < argc) {
+            zoom = (float)atof(argv[++i]);
+        } else if (!strcmp(argv[i], "--wire")) {
+            wire = 1;
+        } else if (!strcmp(argv[i], "--faces") && i + 1 < argc) {
+            which = atoi(argv[++i]);
+            if (which < 1 || which > 3) {
+                fprintf(stderr, "--faces is 1, 2 or 3\n");
+                return 1;
+            }
+        } else if (!strcmp(argv[i], "--check")) {
+            check = 1;
+        } else if (argv[i][0] == '-') {
+            fprintf(stderr, "unknown option %s\n", argv[i]);
+            usage();
+            return 1;
+        } else {
+            path = argv[i];
+        }
+    }
+    if (!path) {
+        usage();
+        return 1;
+    }
+    if (check) {
+        struct stat st;
+        if (stat(path, &st) || !S_ISDIR(st.st_mode)) {
+            fprintf(stderr, "--check expects a directory of .3dg files\n");
+            return 1;
+        }
+        return check_dir(path);
+    }
+
+    {
+        struct stat st;
+        char **files = NULL;
+        int nfiles = 0, index = 0, status = 0, sdl = 0;
+        int px = width, py = height;
+        View view;
+        SDL_Window *window = NULL;
+        SDL_GLContext ctx = NULL;
+        GlView *gl = NULL;
+        char err[256];
+        memset(&view, 0, sizeof view);
+        if (stat(path, &st)) {
+            fprintf(stderr, "cannot stat %s\n", path);
+            return 1;
+        }
+        if (S_ISDIR(st.st_mode)) {
+            nfiles = collect(path, &files, 1);
+            if (nfiles <= 0) {
+                fprintf(stderr, "no .3dg, .pcx, .bmp or .tga in %s\n", path);
+                return 1;
+            }
+        } else {
+            char dir[1024];
+            int k, found = 0;
+            dirname_of(path, dir, sizeof dir);
+            nfiles = collect(dir, &files, 1);
+            for (k = 0; k < nfiles; k++) {
+                if (!strcmp(files[k], path)) {
+                    index = k;
+                    found = 1;
+                    break;
+                }
+            }
+            if (nfiles < 0) {
+                nfiles = 0;
+            }
+            if (!found) {
+                char *copy = strdup(path);
+                char **grown;
+                if (!copy) {
+                    status = 1;
+                    goto done;
+                }
+                grown = realloc(files, (size_t)(nfiles + 1) * sizeof *files);
+                if (!grown) {
+                    free(copy);
+                    status = 1;
+                    goto done;
+                }
+                files = grown;
+                files[nfiles++] = copy;
+                index = nfiles - 1;
+            }
+        }
+        if (view_load(&view, files[index])) {
+            status = 1;
+            goto done;
+        }
+        if (!SDL_Init(SDL_INIT_VIDEO)) {
+            fprintf(stderr, "SDL: %s\n", SDL_GetError());
+            status = 1;
+            goto done;
+        }
+        sdl = 1;
+        SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
+        SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 3);
+        SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
+        SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
+        SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 24);
+        window = SDL_CreateWindow(view.title, width, height,
+                                  SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE |
+                                      (shot ? SDL_WINDOW_HIDDEN : 0));
+        if (!window) {
+            fprintf(stderr, "SDL window: %s\n", SDL_GetError());
+            status = 1;
+            goto done;
+        }
+        ctx = SDL_GL_CreateContext(window);
+        if (!ctx || !SDL_GL_MakeCurrent(window, ctx)) {
+            fprintf(stderr, "OpenGL 3.3 context: %s\n", SDL_GetError());
+            status = 1;
+            goto done;
+        }
+        SDL_GL_SetSwapInterval(shot ? 0 : 1);
+        gl = gl_create(err, sizeof err);
+        if (!gl) {
+            fprintf(stderr, "%s\n", err);
+            status = 1;
+            goto done;
+        }
+        if (!shot) {
+            SDL_GetWindowSizeInPixels(window, &px, &py);
+        }
+        if (gl_resize(gl, px, py, err, sizeof err)) {
+            fprintf(stderr, "%s\n", err);
+            status = 1;
+            goto done;
+        }
+        upload_view(gl, &view);
+        gl_draw(gl, yaw, pitch, zoom, which, wire);
+        if (shot) {
+            uint8_t *rgb = malloc((size_t)px * (size_t)py * 3);
+            if (!rgb || gl_read_rgb(gl, rgb) || write_ppm(shot, rgb, px, py)) {
+                fprintf(stderr, "cannot write %s\n", shot);
+                status = 1;
+            }
+            free(rgb);
+            goto done;
+        }
+        {
+            int running = 1, drag = 0;
+            while (running) {
+                SDL_Event ev;
+                int redraw = 0;
+                int upload = 0;
+                while (SDL_PollEvent(&ev)) {
+                    if (ev.type == SDL_EVENT_QUIT) {
+                        running = 0;
+                    } else if (ev.type == SDL_EVENT_KEY_DOWN) {
+                        SDL_Keycode key = ev.key.key;
+                        if (key == SDLK_ESCAPE || key == SDLK_Q) {
+                            running = 0;
+                        } else if (key == SDLK_RIGHT || key == SDLK_N) {
+                            index = (index + 1) % nfiles;
+                            view_load(&view, files[index]);
+                            SDL_SetWindowTitle(window, view.title);
+                            upload = 1;
+                        } else if (key == SDLK_LEFT || key == SDLK_P) {
+                            index = (index + nfiles - 1) % nfiles;
+                            view_load(&view, files[index]);
+                            SDL_SetWindowTitle(window, view.title);
+                            upload = 1;
+                        } else if (key == SDLK_W) {
+                            wire = !wire;
+                            redraw = 1;
+                        } else if (key == SDLK_T) {
+                            which = which == 3 ? 1 : 3;
+                            redraw = 1;
+                        } else if (key == SDLK_1 || key == SDLK_2 || key == SDLK_3) {
+                            which = (int)(key - SDLK_1) + 1;
+                            redraw = 1;
+                        }
+                    } else if (ev.type == SDL_EVENT_MOUSE_BUTTON_DOWN && ev.button.button == SDL_BUTTON_LEFT) {
+                        drag = 1;
+                    } else if (ev.type == SDL_EVENT_MOUSE_BUTTON_UP && ev.button.button == SDL_BUTTON_LEFT) {
+                        drag = 0;
+                    } else if (ev.type == SDL_EVENT_MOUSE_MOTION && drag) {
+                        yaw += ev.motion.xrel * 0.01f;
+                        pitch += ev.motion.yrel * 0.01f;
+                        if (pitch > 1.4f) pitch = 1.4f;
+                        if (pitch < -1.4f) pitch = -1.4f;
+                        redraw = 1;
+                    } else if (ev.type == SDL_EVENT_MOUSE_WHEEL) {
+                        if (ev.wheel.y > 0) zoom *= 1.1f;
+                        else if (ev.wheel.y < 0) zoom *= 0.9f;
+                        if (zoom < 0.05f) zoom = 0.05f;
+                        if (zoom > 40.f) zoom = 40.f;
+                        redraw = 1;
+                    } else if (ev.type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED ||
+                               ev.type == SDL_EVENT_WINDOW_RESIZED) {
+                        SDL_GetWindowSizeInPixels(window, &px, &py);
+                        if (px < 16) px = 16;
+                        if (py < 16) py = 16;
+                        if (gl_resize(gl, px, py, err, sizeof err)) {
+                            fprintf(stderr, "%s\n", err);
+                            status = 1;
+                            running = 0;
+                        }
+                        redraw = 1;
+                    }
+                }
+                if (upload) {
+                    upload_view(gl, &view);
+                    redraw = 1;
+                }
+                if (redraw) {
+                    gl_draw(gl, yaw, pitch, zoom, which, wire);
+                }
+                gl_present(gl, px, py);
+                SDL_GL_SwapWindow(window);
+            }
+        }
+    done:
+        gl_destroy(gl);
+        if (ctx) {
+            SDL_GL_DestroyContext(ctx);
+        }
+        if (window) {
+            SDL_DestroyWindow(window);
+        }
+        if (sdl) {
+            SDL_Quit();
+        }
+        view_clear(&view);
+        for (i = 0; i < nfiles; i++) {
+            free(files[i]);
+        }
+        free(files);
+        return status;
+    }
+}

@@ -1,0 +1,548 @@
+/* SPDX-FileCopyrightText: Ingo Ruhnke <grumbel@gmail.com> */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+
+/* OpenGL 3.3 core renderer for the meshes tdg_load understands.
+   The camera matches the on-disk axes: Y is up, and a larger Z after
+   yaw and pitch is towards the viewer. */
+
+#include "glview.h"
+
+#include <epoxy/gl.h>
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+typedef struct {
+    float x, y, z, u, v, nx, ny, nz;
+} Vert;
+
+typedef struct {
+    uint32_t first;
+    uint32_t count;
+    GLuint tex;
+    uint16_t kind;
+    float r, g, b;
+} Batch;
+
+struct GlView {
+    GLuint program;
+    GLint u_mode, u_center, u_yaw, u_pitch, u_scale, u_view, u_extent;
+    GLint u_tex, u_color, u_use_tex;
+    GLuint vao, vbo;
+    GLuint fbo, color, depth;
+    int width, height;
+    GLuint *textures;
+    int ntex;
+    Batch *batches;
+    int nbatches;
+    GLuint picture;
+    int pic_w, pic_h;
+    int is_picture;
+    float cx, cy, cz, extent;
+};
+
+static void set_err(char *err, size_t n, const char *msg) {
+    if (err && n) {
+        snprintf(err, n, "%s", msg);
+    }
+}
+
+static const char *VERT_SRC =
+    "#version 330 core\n"
+    "layout(location = 0) in vec3 a_pos;\n"
+    "layout(location = 1) in vec2 a_uv;\n"
+    "layout(location = 2) in vec3 a_n;\n"
+    "uniform int u_mode;\n"
+    "uniform vec3 u_center;\n"
+    "uniform float u_yaw;\n"
+    "uniform float u_pitch;\n"
+    "uniform float u_scale;\n"
+    "uniform vec2 u_view;\n"
+    "uniform float u_extent;\n"
+    "out vec2 v_uv;\n"
+    "out vec3 v_n;\n"
+    "void main() {\n"
+    "    if (u_mode == 1) {\n"
+    "        gl_Position = vec4(a_pos.xy, 0.0, 1.0);\n"
+    "        v_uv = a_uv;\n"
+    "        v_n = a_n;\n"
+    "        return;\n"
+    "    }\n"
+    "    vec3 p = a_pos - u_center;\n"
+    "    float cy = cos(u_yaw);\n"
+    "    float sy = sin(u_yaw);\n"
+    "    float cp = cos(u_pitch);\n"
+    "    float sp = sin(u_pitch);\n"
+    "    float xr = cy * p.x + sy * p.z;\n"
+    "    float zr = -sy * p.x + cy * p.z;\n"
+    "    float yr = cp * p.y - sp * zr;\n"
+    "    float zc = sp * p.y + cp * zr;\n"
+    "    gl_Position = vec4(xr * u_scale * 2.0 / u_view.x,\n"
+    "                       yr * u_scale * 2.0 / u_view.y,\n"
+    "                       clamp(-zc / u_extent, -1.0, 1.0), 1.0);\n"
+    "    v_uv = a_uv;\n"
+    "    v_n = a_n;\n"
+    "}\n";
+
+static const char *FRAG_SRC =
+    "#version 330 core\n"
+    "in vec2 v_uv;\n"
+    "in vec3 v_n;\n"
+    "uniform sampler2D u_tex;\n"
+    "uniform vec3 u_color;\n"
+    "uniform int u_use_tex;\n"
+    "uniform int u_mode;\n"
+    "layout(location = 0) out vec4 frag;\n"
+    "void main() {\n"
+    "    if (u_mode == 1) {\n"
+    "        frag = vec4(texture(u_tex, v_uv).rgb, 1.0);\n"
+    "        return;\n"
+    "    }\n"
+    "    float len = length(v_n);\n"
+    "    float shade = 0.7;\n"
+    "    if (len > 1e-8) {\n"
+    "        vec3 n = v_n / len;\n"
+    "        vec3 light = normalize(vec3(0.4, 0.8, 0.45));\n"
+    "        shade = 0.35 + 0.65 * abs(dot(n, light));\n"
+    "    }\n"
+    "    vec3 color = u_use_tex != 0 ? texture(u_tex, v_uv).rgb : u_color;\n"
+    "    frag = vec4(color * shade, 1.0);\n"
+    "}\n";
+
+static GLuint compile_shader(GLenum type, const char *src, char *err, size_t err_size) {
+    GLuint shader = glCreateShader(type);
+    GLint ok = 0;
+    glShaderSource(shader, 1, &src, NULL);
+    glCompileShader(shader);
+    glGetShaderiv(shader, GL_COMPILE_STATUS, &ok);
+    if (!ok) {
+        char log[2048];
+        glGetShaderInfoLog(shader, (GLsizei)sizeof log, NULL, log);
+        snprintf(err, err_size, "shader: %.180s", log);
+        glDeleteShader(shader);
+        return 0;
+    }
+    return shader;
+}
+
+static void drop_assets(GlView *view) {
+    if (view->textures && view->ntex > 0) {
+        glDeleteTextures(view->ntex, view->textures);
+    }
+    free(view->textures);
+    view->textures = NULL;
+    view->ntex = 0;
+    if (view->picture) {
+        glDeleteTextures(1, &view->picture);
+        view->picture = 0;
+    }
+    free(view->batches);
+    view->batches = NULL;
+    view->nbatches = 0;
+    view->is_picture = 0;
+    view->pic_w = view->pic_h = 0;
+}
+
+static GLuint upload_texture(const Image *image) {
+    GLuint id = 0;
+    if (!image || !image->rgba || image->w <= 0 || image->h <= 0) {
+        return 0;
+    }
+    glGenTextures(1, &id);
+    glBindTexture(GL_TEXTURE_2D, id);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, image->w, image->h, 0,
+                 GL_RGBA, GL_UNSIGNED_BYTE, image->rgba);
+    return id;
+}
+
+static void push_vert(Vert *vert, const TdgVec *p, float u, float v,
+                      float nx, float ny, float nz) {
+    vert->x = p->x;
+    vert->y = p->y;
+    vert->z = p->z;
+    vert->u = u;
+    vert->v = v;
+    vert->nx = nx;
+    vert->ny = ny;
+    vert->nz = nz;
+}
+
+static void tri_normal(const TdgVec *a, const TdgVec *b, const TdgVec *c,
+                       float *nx, float *ny, float *nz) {
+    float e1x = b->x - a->x, e1y = b->y - a->y, e1z = b->z - a->z;
+    float e2x = c->x - a->x, e2y = c->y - a->y, e2z = c->z - a->z;
+    *nx = e1y * e2z - e1z * e2y;
+    *ny = e1z * e2x - e1x * e2z;
+    *nz = e1x * e2y - e1y * e2x;
+}
+
+static void mesh_bounds(const TdgMesh *mesh, float *cx, float *cy, float *cz, float *extent) {
+    float minx, miny, minz, maxx, maxy, maxz, span;
+    uint32_t i;
+    if (!mesh || !mesh->nverts) {
+        *cx = *cy = *cz = 0;
+        *extent = 1;
+        return;
+    }
+    minx = maxx = mesh->verts[0].x;
+    miny = maxy = mesh->verts[0].y;
+    minz = maxz = mesh->verts[0].z;
+    for (i = 1; i < mesh->nverts; i++) {
+        TdgVec v = mesh->verts[i];
+        if (v.x < minx) minx = v.x;
+        if (v.y < miny) miny = v.y;
+        if (v.z < minz) minz = v.z;
+        if (v.x > maxx) maxx = v.x;
+        if (v.y > maxy) maxy = v.y;
+        if (v.z > maxz) maxz = v.z;
+    }
+    *cx = (minx + maxx) * 0.5f;
+    *cy = (miny + maxy) * 0.5f;
+    *cz = (minz + maxz) * 0.5f;
+    span = maxx - minx;
+    if (maxy - miny > span) span = maxy - miny;
+    if (maxz - minz > span) span = maxz - minz;
+    *extent = span > 1e-6f ? span : 1.f;
+}
+
+GlView *gl_create(char *err, size_t err_size) {
+    GlView *view;
+    GLuint vert, frag, program;
+    GLint ok = 0;
+    const GLubyte *version = glGetString(GL_VERSION);
+    if (!version || version[0] < '3') {
+        set_err(err, err_size, "OpenGL 3.3 is not available");
+        return NULL;
+    }
+    view = calloc(1, sizeof *view);
+    if (!view) {
+        set_err(err, err_size, "out of memory");
+        return NULL;
+    }
+    vert = compile_shader(GL_VERTEX_SHADER, VERT_SRC, err, err_size);
+    frag = vert ? compile_shader(GL_FRAGMENT_SHADER, FRAG_SRC, err, err_size) : 0;
+    program = (vert && frag) ? glCreateProgram() : 0;
+    if (!program) {
+        if (vert) glDeleteShader(vert);
+        if (frag) glDeleteShader(frag);
+        free(view);
+        if (err && err_size && !err[0]) {
+            set_err(err, err_size, "could not compile the mesh shader");
+        }
+        return NULL;
+    }
+    glAttachShader(program, vert);
+    glAttachShader(program, frag);
+    glLinkProgram(program);
+    glGetProgramiv(program, GL_LINK_STATUS, &ok);
+    glDeleteShader(vert);
+    glDeleteShader(frag);
+    if (!ok) {
+        char log[2048];
+        glGetProgramInfoLog(program, (GLsizei)sizeof log, NULL, log);
+        snprintf(err, err_size, "link: %.180s", log);
+        glDeleteProgram(program);
+        free(view);
+        return NULL;
+    }
+    view->program = program;
+    view->u_mode = glGetUniformLocation(program, "u_mode");
+    view->u_center = glGetUniformLocation(program, "u_center");
+    view->u_yaw = glGetUniformLocation(program, "u_yaw");
+    view->u_pitch = glGetUniformLocation(program, "u_pitch");
+    view->u_scale = glGetUniformLocation(program, "u_scale");
+    view->u_view = glGetUniformLocation(program, "u_view");
+    view->u_extent = glGetUniformLocation(program, "u_extent");
+    view->u_tex = glGetUniformLocation(program, "u_tex");
+    view->u_color = glGetUniformLocation(program, "u_color");
+    view->u_use_tex = glGetUniformLocation(program, "u_use_tex");
+    glUseProgram(program);
+    glUniform1i(view->u_tex, 0);
+
+    glGenVertexArrays(1, &view->vao);
+    glGenBuffers(1, &view->vbo);
+    glBindVertexArray(view->vao);
+    glBindBuffer(GL_ARRAY_BUFFER, view->vbo);
+    glEnableVertexAttribArray(0);
+    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, sizeof(Vert), (void *)0);
+    glEnableVertexAttribArray(1);
+    glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, sizeof(Vert), (void *)(3 * sizeof(float)));
+    glEnableVertexAttribArray(2);
+    glVertexAttribPointer(2, 3, GL_FLOAT, GL_FALSE, sizeof(Vert), (void *)(5 * sizeof(float)));
+    glBindVertexArray(0);
+    return view;
+}
+
+void gl_destroy(GlView *view) {
+    if (!view) {
+        return;
+    }
+    drop_assets(view);
+    if (view->fbo) glDeleteFramebuffers(1, &view->fbo);
+    if (view->color) glDeleteTextures(1, &view->color);
+    if (view->depth) glDeleteRenderbuffers(1, &view->depth);
+    if (view->vbo) glDeleteBuffers(1, &view->vbo);
+    if (view->vao) glDeleteVertexArrays(1, &view->vao);
+    if (view->program) glDeleteProgram(view->program);
+    free(view);
+}
+
+int gl_resize(GlView *view, int width, int height, char *err, size_t err_size) {
+    GLenum status;
+    if (width < 1 || height < 1) {
+        set_err(err, err_size, "framebuffer size is empty");
+        return -1;
+    }
+    if (view->fbo) glDeleteFramebuffers(1, &view->fbo);
+    if (view->color) glDeleteTextures(1, &view->color);
+    if (view->depth) glDeleteRenderbuffers(1, &view->depth);
+    view->fbo = view->color = view->depth = 0;
+    glGenTextures(1, &view->color);
+    glBindTexture(GL_TEXTURE_2D, view->color);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB8, width, height, 0, GL_RGB, GL_UNSIGNED_BYTE, NULL);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glGenRenderbuffers(1, &view->depth);
+    glBindRenderbuffer(GL_RENDERBUFFER, view->depth);
+    glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT24, width, height);
+    glGenFramebuffers(1, &view->fbo);
+    glBindFramebuffer(GL_FRAMEBUFFER, view->fbo);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, view->color, 0);
+    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, view->depth);
+    status = glCheckFramebufferStatus(GL_FRAMEBUFFER);
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    if (status != GL_FRAMEBUFFER_COMPLETE) {
+        set_err(err, err_size, "OpenGL framebuffer is incomplete");
+        return -1;
+    }
+    view->width = width;
+    view->height = height;
+    return 0;
+}
+
+void gl_set_mesh(GlView *view, const TdgMesh *mesh, const Image *textures) {
+    uint32_t total = 0, cursor = 0, i;
+    Vert *verts = NULL;
+    int bi;
+    drop_assets(view);
+    mesh_bounds(mesh, &view->cx, &view->cy, &view->cz, &view->extent);
+    if (!mesh) {
+        return;
+    }
+    view->ntex = (int)mesh->ntex;
+    if (view->ntex > 0) {
+        view->textures = calloc((size_t)view->ntex, sizeof *view->textures);
+        if (!view->textures) {
+            view->ntex = 0;
+            return;
+        }
+        for (bi = 0; bi < view->ntex; bi++) {
+            view->textures[bi] = upload_texture(textures ? &textures[bi] : NULL);
+        }
+    }
+    for (i = 0; i < mesh->nfaces; i++) {
+        if (mesh->faces[i].count >= 3) {
+            total += (uint32_t)(mesh->faces[i].count - 2) * 3u;
+        }
+    }
+    if (!total) {
+        return;
+    }
+    verts = malloc((size_t)total * sizeof *verts);
+    view->batches = malloc((size_t)mesh->nfaces * sizeof *view->batches);
+    if (!verts || !view->batches) {
+        free(verts);
+        free(view->batches);
+        view->batches = NULL;
+        return;
+    }
+    for (i = 0; i < mesh->nfaces; i++) {
+        const TdgFace *face = &mesh->faces[i];
+        GLuint tex = 0;
+        float r = 70.f / 255.f, g = 110.f / 255.f, b = 150.f / 255.f;
+        uint16_t k;
+        if (face->count < 3) {
+            continue;
+        }
+        if (face->kind == 0x300) {
+            r = 170.f / 255.f;
+            g = 90.f / 255.f;
+            b = 60.f / 255.f;
+        }
+        if (face->tex != 0xffff && face->tex < mesh->ntex && view->textures) {
+            tex = view->textures[face->tex];
+        }
+        if (view->nbatches == 0 ||
+            view->batches[view->nbatches - 1].tex != tex ||
+            view->batches[view->nbatches - 1].kind != face->kind) {
+            Batch *batch = &view->batches[view->nbatches++];
+            batch->first = cursor;
+            batch->count = 0;
+            batch->tex = tex;
+            batch->kind = face->kind;
+            batch->r = r;
+            batch->g = g;
+            batch->b = b;
+        }
+        for (k = 2; k < face->count; k++) {
+            const TdgCorner *c0 = &mesh->corners[face->first];
+            const TdgCorner *c1 = &mesh->corners[face->first + k - 1];
+            const TdgCorner *c2 = &mesh->corners[face->first + k];
+            const TdgVec *p0 = &mesh->verts[c0->vertex];
+            const TdgVec *p1 = &mesh->verts[c1->vertex];
+            const TdgVec *p2 = &mesh->verts[c2->vertex];
+            float nx, ny, nz;
+            tri_normal(p0, p1, p2, &nx, &ny, &nz);
+            push_vert(&verts[cursor++], p0, c0->u, c0->v, nx, ny, nz);
+            push_vert(&verts[cursor++], p1, c1->u, c1->v, nx, ny, nz);
+            push_vert(&verts[cursor++], p2, c2->u, c2->v, nx, ny, nz);
+            view->batches[view->nbatches - 1].count += 3;
+        }
+    }
+    glBindBuffer(GL_ARRAY_BUFFER, view->vbo);
+    glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)((size_t)cursor * sizeof *verts), verts, GL_STATIC_DRAW);
+    free(verts);
+}
+
+void gl_set_image(GlView *view, const Image *image) {
+    drop_assets(view);
+    view->is_picture = 1;
+    if (!image || !image->rgba) {
+        return;
+    }
+    view->picture = upload_texture(image);
+    view->pic_w = image->w;
+    view->pic_h = image->h;
+}
+
+static void upload_picture_quad(GlView *view) {
+    float sx, sy, fit, hw, hh;
+    Vert quad[6];
+    memset(quad, 0, sizeof quad);
+    if (view->pic_w <= 0 || view->pic_h <= 0 || view->width <= 0 || view->height <= 0) {
+        return;
+    }
+    sx = (float)view->width / (float)view->pic_w;
+    sy = (float)view->height / (float)view->pic_h;
+    fit = sx < sy ? sx : sy;
+    hw = (float)view->pic_w * fit / (float)view->width;
+    hh = (float)view->pic_h * fit / (float)view->height;
+    /* The PCX loader stores row 0 at the top. glTexImage2D puts that row
+       at texture v = 0, so the top of the picture uses v = 0. */
+    quad[0].x = -hw; quad[0].y = -hh; quad[0].u = 0; quad[0].v = 1;
+    quad[1].x = hw;  quad[1].y = -hh; quad[1].u = 1; quad[1].v = 1;
+    quad[2].x = hw;  quad[2].y = hh;  quad[2].u = 1; quad[2].v = 0;
+    quad[3].x = -hw; quad[3].y = -hh; quad[3].u = 0; quad[3].v = 1;
+    quad[4].x = hw;  quad[4].y = hh;  quad[4].u = 1; quad[4].v = 0;
+    quad[5].x = -hw; quad[5].y = hh;  quad[5].u = 0; quad[5].v = 0;
+    glBindBuffer(GL_ARRAY_BUFFER, view->vbo);
+    glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)sizeof quad, quad, GL_STATIC_DRAW);
+}
+
+void gl_draw(GlView *view, float yaw, float pitch, float zoom, int which, int wire) {
+    int i;
+    float extent, scale;
+    if (!view || !view->fbo || !view->program) {
+        return;
+    }
+    glBindFramebuffer(GL_FRAMEBUFFER, view->fbo);
+    glViewport(0, 0, view->width, view->height);
+    glDisable(GL_CULL_FACE);
+    glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
+    glClearColor(236.f / 255.f, 236.f / 255.f, 232.f / 255.f, 1.f);
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    glUseProgram(view->program);
+    glActiveTexture(GL_TEXTURE0);
+    if (view->is_picture) {
+        if (!view->picture) {
+            return;
+        }
+        upload_picture_quad(view);
+        glDisable(GL_DEPTH_TEST);
+        glUniform1i(view->u_mode, 1);
+        glUniform1i(view->u_use_tex, 1);
+        glBindTexture(GL_TEXTURE_2D, view->picture);
+        glBindVertexArray(view->vao);
+        glDrawArrays(GL_TRIANGLES, 0, 6);
+        glBindVertexArray(0);
+        return;
+    }
+    extent = view->extent > 1e-6f ? view->extent : 1.f;
+    scale = (float)(view->width < view->height ? view->width : view->height) * 0.42f / extent * zoom;
+    glUniform1i(view->u_mode, 0);
+    glUniform3f(view->u_center, view->cx, view->cy, view->cz);
+    glUniform1f(view->u_yaw, yaw);
+    glUniform1f(view->u_pitch, pitch);
+    glUniform1f(view->u_scale, scale);
+    glUniform2f(view->u_view, (float)view->width, (float)view->height);
+    glUniform1f(view->u_extent, extent);
+    if (wire) {
+        glPolygonMode(GL_FRONT_AND_BACK, GL_LINE);
+        glDisable(GL_DEPTH_TEST);
+    } else {
+        glEnable(GL_DEPTH_TEST);
+        glDepthFunc(GL_LESS);
+    }
+    glBindVertexArray(view->vao);
+    for (i = 0; i < view->nbatches; i++) {
+        Batch *batch = &view->batches[i];
+        if (batch->kind == 0x8001 && !(which & 1)) {
+            continue;
+        }
+        if (batch->kind == 0x300 && !(which & 2)) {
+            continue;
+        }
+        if (batch->tex && !wire) {
+            glUniform1i(view->u_use_tex, 1);
+            glBindTexture(GL_TEXTURE_2D, batch->tex);
+        } else {
+            glUniform1i(view->u_use_tex, 0);
+            glUniform3f(view->u_color, batch->r, batch->g, batch->b);
+        }
+        glDrawArrays(GL_TRIANGLES, (GLint)batch->first, (GLsizei)batch->count);
+    }
+    glBindVertexArray(0);
+    glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
+}
+
+int gl_read_rgb(const GlView *view, uint8_t *rgb) {
+    int y, w, h;
+    uint8_t *tmp;
+    if (!view || !view->fbo || view->width < 1 || view->height < 1) {
+        return -1;
+    }
+    w = view->width;
+    h = view->height;
+    tmp = malloc((size_t)w * (size_t)h * 3);
+    if (!tmp) {
+        return -1;
+    }
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, view->fbo);
+    glPixelStorei(GL_PACK_ALIGNMENT, 1);
+    glReadPixels(0, 0, w, h, GL_RGB, GL_UNSIGNED_BYTE, tmp);
+    for (y = 0; y < h; y++) {
+        memcpy(rgb + (size_t)(h - 1 - y) * (size_t)w * 3,
+               tmp + (size_t)y * (size_t)w * 3,
+               (size_t)w * 3);
+    }
+    free(tmp);
+    return 0;
+}
+
+void gl_present(const GlView *view, int window_w, int window_h) {
+    if (!view || !view->fbo || window_w < 1 || window_h < 1) {
+        return;
+    }
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, view->fbo);
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
+    glBlitFramebuffer(0, 0, view->width, view->height,
+                      0, 0, window_w, window_h,
+                      GL_COLOR_BUFFER_BIT, GL_NEAREST);
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+}
