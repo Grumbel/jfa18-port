@@ -217,22 +217,44 @@ bytes) terminated by `u32 0` at `0x105a8`:
 * `+0x04`: `char description[48]`
 * `+0x34`: `u32 id` (matches `NCAPE.INS` `+0x36`)
 * `+0x38`: `u32 rflag` (`0`, `2`, `3`, or `4`)
-* `model_off = 0x66 + (8 if rflag == 3 else 0x68 if rflag == 4 else 0)`:
+* `model_off = 0x66 + (8 if rflag in (2, 3) else 0x68 if rflag == 4 else 0)`:
   * `model_off + 0`: `char model_name[21]` (intact `.3dg` stem)
   * `model_off + 21`: `char wreck_name[11]` (destroyed `.3dg` stem)
 
-All **3,237** concrete `NCAPE.INS` records (`sz == 82 && !(flags & 0x1000)`)
-resolve cleanly to existing `.3dg` files in `Ncape/OBJECTS` using this
-mapping. Top placed models include `WARE01B.3DG` (150), `BUNKER3B.3DG`
-(107), `SMBLDB.3DG` (92), `LTGRS01B.3DG` (91), `FUEL3B.3DG` (88), and
-`ARUN01B.3DG` (71).
+`NCAPE.FAM` `rflag` values are `0` (322 normal static objects), `2` (20
+radar / command vehicles such as `SA10RDRR`, `SA11RDRR`, `HAWKUSR`,
+`COMBNKB`), `3` (29 SAM/AAA launchers such as `SA10RR`, `SA11RR`, `HAWKUS`,
+`AAA23B`, `AAA85B`), and `4` (33 runway/taxiway slabs).
+
+Both `NCAPE.INS` and the embedded `SMF\0` `INS` block share four
+length-prefixed record types sharing the header `+0x08 u32 id`,
+`+0x0c u32 type`, `+0x10 u32 flags`, `+0x14 f64 x,y,z`,
+`+0x2c u16 rx,ry,rz`, and `+0x36 u16 fam_id`:
+
+* `len == 82` (`type == 0`): standalone object (`NCAPE.INS` has 3,952; all
+  3,237 non-`0x1000` records resolve to existing `.3dg` files).
+* `len == 110` (`type == 1`): plug-in / group container header (`f64 x,y,z`
+  center at `+0x14`, bbox at `+0x4a`; `NCAPE.INS` has 281).
+* `len == 170` (`type == 2`): radar / command node linking child launcher
+  IDs at `+0x58` (`NCAPE.INS` has 2).
+* `len == 90` (`type == 3`): child weapon / launcher referencing its parent
+  radar/command ID at `+0x46`.
+
+Top placed static models in `NCAPE.INS` include `WARE01B.3DG` (150),
+`BUNKER3B.3DG` (107), `SMBLDB.3DG` (92), `LTGRS01B.3DG` (91), `FUEL3B.3DG`
+(88), and `ARUN01B.3DG` (71).
 
 ### Plug-ins (`Ncape/PLUGIN/*.PLG`, 100 files)
 
-Pre-built object clusters (SAM sites, AAA batteries, bases). A 40-byte
-header (`u32[2] = 0`, `f64`, `f64`, `u32 = 1`, `u32 = 1`, `u32 = 2`,
-`u32 object_count`) followed by embedded length-prefixed instance records
-in the same format as `NCAPE.INS` (`0x6e = 110` bytes, etc.).
+Pre-built object clusters (SAM sites, AAA batteries, airbases). A 40-byte
+header (`u32[2] = 0`, `f64`, `f64`, `u32`, `u32`, `u32`, `u32`) followed at
+`0x28` by a `u32 0`-terminated stream of length-prefixed instance records
+in the exact same format as `NCAPE.INS` (`82`, `90`, `110`, and `170`
+bytes). Verified **100/100** `.PLG` files end-to-end with zero leftover
+bytes. When a `.CMF` mission is saved, each placed `.PLG` is baked directly
+into the `SMF\0` embedded `INS` block (`Iron Hand.cmf`: 6 × `110B` headers,
+9 × `170B` radars/cmd, 24 × `90B` launchers, 15 × `82B` static objects;
+`1A01AE.CMF`: 60 × `110B`, 100 × `170B`, 337 × `90B`, 209 × `82B`).
 
 ## Chunked containers (`CChunkFile`: `.CMF`, `.MCF`, `.FPF`)
 
