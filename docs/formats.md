@@ -269,7 +269,20 @@ Known `.CMF` chunk IDs (all verified with PKWARE DCL `explode` on
   * `+0x00`: `char magic[4] = "SMF\0"`, `u32 version = 0x2194`, `u32 = 2`, `u32 = 1`
   * `+0x10`: `u32 ins_block_size` (length of embedded mission object block)
   * `+0x14`: `u32 header_tail` (`4`), followed at `+0x18` by `ins_block_size` bytes of length-prefixed instance records (same layout as `NCAPE.INS`)
-  * After `ins_block`: map bounding box (`0x47fd17` default; `1A01AE.CMF` stores `minX, minZ, maxX, maxZ` in feet), briefing text, package elements, supporting flights, takeoff time (`450` = 07:30 on `DEFAULT.CMF`), weather, and air/ship/vehicle/waypoint/debrief records.
+  * After `ins_block`:
+    * Map bounding box (`+0x08..+0x1f`): 6 × `u32` in **feet** (`min_x, min_z, max_x, max_z, world_max_x, world_max_z`; default `0x47fd17` = 4,717,847 ft)
+    * Briefing text/header (variable length, followed by `u32 n_aircraft`)
+    * **Aircraft array** (`n_aircraft` × `156`-byte slots, verified on `INSTANT2.CMF`, `Sink Rebel Destroyer.cmf`, `Iron Hand.cmf`, `Alpha Strike.cmf`, and `1A01AE.CMF`):
+      * `+0x04`: `u32 altitude_ft`
+      * `+0x10`: `u32 speed_kts` (e.g. `450` fighters, `300` Bear, `250` E-2C, `200` A-50U, `0` deck/parked)
+      * `+0x14`: `u32 fairdb_id` (matches `FAIRDB.DAT` `+0x00` record ID, e.g. `61` = F/A-18E → `f18ed.3dg`)
+      * `+0x20`: `u32 side` (`0` red, `1` blue, `2` neutral)
+      * `+0x24`: `u32 flight_size` (`1..8` on lead slot, `0xffffffff` on wingmen)
+      * `+0x28`: `u32 route_idx`
+    * **Plug-in array**: `u32 n_plugins`, followed by `n_plugins` × `68`-byte (`0x44`) records naming `Ncape/PLUGIN/*.PLG` files at `+0x08` (e.g. `SA18.PLG`, `SA10B.PLG`, `HAWKMED.PLG`, `GCI_SML2.PLG`)
+    * **Mobile unit array** (ships & vehicles): `u32 n_mobile`, followed by records containing unit name (`"CVN-76 USS Reagan"`, `"DD1"`, etc.) and `u32 n_wp` × `80`-byte (`0x50`) waypoints (`i32 x_ft, i32 y_ft, i32 z_ft`)
+    * **Aircraft waypoint table**: `u32 n_wp`, followed by `n_wp` × `76`-byte (`0x4c`) waypoints (`i32 x_ft, i32 alt_ft, i32 z_ft, i32 speed_kts, ...`; multiply feet by `0.17411` for F18 world units)
+    * Debriefing summary and condition strings (`"Summary"`, `"Debrief Statement"`)
 * `0x0050`: mission summary/strings (e.g. `1a01ae.bmp`, briefing audio `.wav`, short description)
 * `0x0060`: 10,924-byte fixed block
 * `0x0070`: mission metadata/text (`1A01AE` + summary)
