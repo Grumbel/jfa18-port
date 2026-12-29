@@ -5,6 +5,7 @@
 
 #include "image.h"
 #include "tdg.h"
+#include "terrain.h"
 
 #include <stddef.h>
 
@@ -18,6 +19,7 @@ void gl_destroy(GlView *view);
 int gl_resize(GlView *view, int width, int height, char *err, size_t err_size);
 
 void gl_set_mesh(GlView *view, const TdgMesh *mesh, const Image *textures);
+void gl_set_terrain(GlView *view, const TerrainPatch *terrain);
 void gl_set_image(GlView *view, const Image *image);
 
 /* which: bit 0 draws 0x8001 faces, bit 1 draws 0x300 faces.

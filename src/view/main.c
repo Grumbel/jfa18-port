@@ -9,6 +9,7 @@
 #include "glview.h"
 #include "image.h"
 #include "tdg.h"
+#include "terrain.h"
 
 #include <SDL3/SDL.h>
 #include <ctype.h>
@@ -34,6 +35,7 @@ static int ends_with(const char *name, const char *ext) {
 }
 
 static int is_mesh(const char *name) { return ends_with(name, ".3dg"); }
+static int is_terrain(const char *name) { return ends_with(name, ".smp"); }
 static int is_picture(const char *name) {
     return ends_with(name, ".pcx") || ends_with(name, ".bmp") || ends_with(name, ".tga");
 }
@@ -259,19 +261,22 @@ static int check_dir(const char *dir) {
 static void usage(void) {
     fprintf(stderr,
             "Usage: fa18view [--shot FILE] [--size WxH] [--yaw DEG] [--pitch DEG]\n"
-            "                [--zoom N] [--wire] [--check] FILE-OR-DIRECTORY\n"
+            "                [--zoom N] [--wire] [--region X,Y] [--patch N] [--check]\n"
+            "                FILE-OR-DIRECTORY\n"
             "\n"
-            "Shows a .3dg mesh or a .pcx, .bmp or .tga picture from a Jane's\n"
-            "F/A-18 install. A directory opens the first mesh; Left and Right\n"
-            "move through the files there. Drag to orbit, the wheel zooms.\n"
-            "Keys 1, 2 and 3 pick the face set, W draws edges, and T switches\n"
-            "between both face sets and the textured set.\n"
+            "Shows a .3dg mesh, a .smp terrain patch, or a .pcx/.bmp/.tga picture\n"
+            "from a Jane's F/A-18 install. A directory opens the first mesh; Left\n"
+            "and Right move through the files there (or pan a .smp map). Drag to\n"
+            "orbit, the wheel zooms. Keys 1, 2 and 3 pick the face set, W draws\n"
+            "edges, and T switches between both face sets and the textured set.\n"
             "\n"
             "  --shot FILE     Write one PPM and do not open a window\n"
             "  --size WxH      Picture size, by default 800x600\n"
             "  --yaw DEG       Turn around Y, by default 34\n"
             "  --pitch DEG     Look down, by default 26\n"
             "  --zoom N        Frame scale, by default 1\n"
+            "  --region X,Y    Center cell for .smp terrain (default 720,2480)\n"
+            "  --patch N       Cells per side for .smp terrain (default 128)\n"
             "  --wire          Draw edges\n"
             "  --faces 1|2|3   1 textured faces, 2 plain faces, 3 both (default)\n"
             "  --check         Parse every .3dg in a directory and report mismatches\n");
@@ -279,9 +284,11 @@ static void usage(void) {
 
 typedef struct {
     TdgMesh mesh;
+    TerrainPatch terrain;
     Image *textures;
     Image picture;
     int is_picture;
+    int is_terrain;
     char title[256];
 } View;
 
@@ -294,17 +301,32 @@ static void view_clear(View *v) {
         free(v->textures);
     }
     tdg_free(&v->mesh);
+    terrain_free(&v->terrain);
     image_free(&v->picture);
     memset(v, 0, sizeof *v);
 }
 
-static int view_load(View *v, const char *path) {
+static int view_load(View *v, const char *path, int rx, int ry, int patch) {
     size_t sz = 0;
     char *bytes;
     char err[160];
     const char *base = strrchr(path, '/');
     base = base ? base + 1 : path;
     view_clear(v);
+    if (is_terrain(path)) {
+        if (terrain_load_patch(path, rx, ry, patch, &v->terrain, err, sizeof err)) {
+            fprintf(stderr, "%s: %s\n", base, err);
+            return -1;
+        }
+        v->is_terrain = 1;
+        snprintf(v->title, sizeof v->title,
+                 "%s  %dx%d cells @ (%d,%d)  %dx%d",
+                 base, v->terrain.size, v->terrain.size,
+                 v->terrain.origin_x, v->terrain.origin_y,
+                 v->terrain.grid_w, v->terrain.grid_h);
+        printf("%s\n", v->title);
+        return 0;
+    }
     bytes = read_file(path, &sz);
     if (!bytes) {
         fprintf(stderr, "%s: cannot read\n", path);
@@ -355,6 +377,8 @@ static int view_load(View *v, const char *path) {
 static void upload_view(GlView *gl, const View *view) {
     if (view->is_picture) {
         gl_set_image(gl, &view->picture);
+    } else if (view->is_terrain) {
+        gl_set_terrain(gl, &view->terrain);
     } else {
         gl_set_mesh(gl, &view->mesh, view->textures);
     }
@@ -368,6 +392,7 @@ int main(int argc, char **argv) {
     float pitch = 26.f * 3.14159265f / 180.f;
     float zoom = 1.f;
     int wire = 0, which = 3, check = 0;
+    int region_x = 720, region_y = 2480, patch = 128;
     int i;
     for (i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "-h") || !strcmp(argv[i], "--help")) {
@@ -387,6 +412,17 @@ int main(int argc, char **argv) {
             pitch = (float)atof(argv[++i]) * 3.14159265f / 180.f;
         } else if (!strcmp(argv[i], "--zoom") && i + 1 < argc) {
             zoom = (float)atof(argv[++i]);
+        } else if (!strcmp(argv[i], "--region") && i + 1 < argc) {
+            if (sscanf(argv[++i], "%d,%d", &region_x, &region_y) != 2) {
+                fprintf(stderr, "--region must be X,Y\n");
+                return 1;
+            }
+        } else if (!strcmp(argv[i], "--patch") && i + 1 < argc) {
+            patch = atoi(argv[++i]);
+            if (patch < 4 || patch > 512) {
+                fprintf(stderr, "--patch must be 4..512\n");
+                return 1;
+            }
         } else if (!strcmp(argv[i], "--wire")) {
             wire = 1;
         } else if (!strcmp(argv[i], "--faces") && i + 1 < argc) {
@@ -472,7 +508,7 @@ int main(int argc, char **argv) {
                 index = nfiles - 1;
             }
         }
-        if (view_load(&view, files[index])) {
+        if (view_load(&view, files[index], region_x, region_y, patch)) {
             status = 1;
             goto done;
         }
@@ -541,13 +577,35 @@ int main(int argc, char **argv) {
                         if (key == SDLK_ESCAPE || key == SDLK_Q) {
                             running = 0;
                         } else if (key == SDLK_RIGHT || key == SDLK_N) {
-                            index = (index + 1) % nfiles;
-                            view_load(&view, files[index]);
+                            if (view.is_terrain) {
+                                region_x += patch / 2;
+                                if (region_x > view.terrain.grid_w - 1) region_x = view.terrain.grid_w - 1;
+                            } else {
+                                index = (index + 1) % nfiles;
+                            }
+                            view_load(&view, files[index], region_x, region_y, patch);
                             SDL_SetWindowTitle(window, view.title);
                             upload = 1;
                         } else if (key == SDLK_LEFT || key == SDLK_P) {
-                            index = (index + nfiles - 1) % nfiles;
-                            view_load(&view, files[index]);
+                            if (view.is_terrain) {
+                                region_x -= patch / 2;
+                                if (region_x < 0) region_x = 0;
+                            } else {
+                                index = (index + nfiles - 1) % nfiles;
+                            }
+                            view_load(&view, files[index], region_x, region_y, patch);
+                            SDL_SetWindowTitle(window, view.title);
+                            upload = 1;
+                        } else if (key == SDLK_UP && view.is_terrain) {
+                            region_y -= patch / 2;
+                            if (region_y < 0) region_y = 0;
+                            view_load(&view, files[index], region_x, region_y, patch);
+                            SDL_SetWindowTitle(window, view.title);
+                            upload = 1;
+                        } else if (key == SDLK_DOWN && view.is_terrain) {
+                            region_y += patch / 2;
+                            if (region_y > view.terrain.grid_h - 1) region_y = view.terrain.grid_h - 1;
+                            view_load(&view, files[index], region_x, region_y, patch);
                             SDL_SetWindowTitle(window, view.title);
                             upload = 1;
                         } else if (key == SDLK_W) {

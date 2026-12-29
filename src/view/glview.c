@@ -444,6 +444,110 @@ void gl_set_mesh(GlView *view, const TdgMesh *mesh, const Image *textures) {
     free(verts);
 }
 
+void gl_set_terrain(GlView *view, const TerrainPatch *t) {
+    int n, r, c;
+    uint32_t total, cursor = 0;
+    Vert *verts;
+    float half, cs;
+    float miny = 0, maxy = 0;
+    float inv_w, inv_h;
+    drop_assets(view);
+    if (!t || t->size < 2 || !t->height || !t->tile || !t->atlas.rgba) {
+        return;
+    }
+    n = t->size;
+    cs = t->cell_size;
+    half = (float)(n - 1) * cs * 0.5f;
+    view->ntex = 1;
+    view->textures = calloc(1, sizeof *view->textures);
+    if (!view->textures) {
+        view->ntex = 0;
+        return;
+    }
+    view->textures[0] = upload_texture(&t->atlas);
+    glBindTexture(GL_TEXTURE_2D, view->textures[0]);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+
+    total = (uint32_t)(n - 1) * (uint32_t)(n - 1) * 6u;
+    verts = malloc((size_t)total * sizeof *verts);
+    view->batches = malloc(sizeof *view->batches);
+    if (!verts || !view->batches) {
+        free(verts);
+        free(view->batches);
+        view->batches = NULL;
+        return;
+    }
+    inv_w = 1.f / (float)t->atlas.w;
+    inv_h = 1.f / (float)t->atlas.h;
+    miny = maxy = (float)t->height[0];
+    for (r = 0; r < n - 1; r++) {
+        for (c = 0; c < n - 1; c++) {
+            float x0 = (float)c * cs - half;
+            float x1 = (float)(c + 1) * cs - half;
+            float z0 = (float)r * cs - half;
+            float z1 = (float)(r + 1) * cs - half;
+            float h00 = (float)t->height[r * n + c];
+            float h10 = (float)t->height[r * n + c + 1];
+            float h01 = (float)t->height[(r + 1) * n + c];
+            float h11 = (float)t->height[(r + 1) * n + c + 1];
+            uint16_t tid = t->tile[r * n + c];
+            float u0, v0, u1, v1;
+            float n00x = 0, n00y = 1, n00z = 0, n10x = 0, n10y = 1, n10z = 0;
+            float n01x = 0, n01y = 1, n01z = 0, n11x = 0, n11y = 1, n11z = 0;
+            TdgVec p00 = {x0, h00, z0}, p10 = {x1, h10, z0};
+            TdgVec p01 = {x0, h01, z1}, p11 = {x1, h11, z1};
+            int rr, cc;
+            if (h00 < miny) miny = h00;
+            if (h00 > maxy) maxy = h00;
+            if (tid >= 0x420) tid = 0;
+            {
+                float tx = (float)((tid % 32) * 32);
+                float ty = (float)((tid / 32) * 32);
+                u0 = (tx + 0.5f) * inv_w;
+                v0 = (ty + 0.5f) * inv_h;
+                u1 = (tx + 31.5f) * inv_w;
+                v1 = (ty + 31.5f) * inv_h;
+            }
+            /* Finite-difference normals matching 0x5d02b4 (h_l - h_r, cell, h_u - h_d). */
+            for (rr = 0; rr < 2; rr++) {
+                for (cc = 0; cc < 2; cc++) {
+                    int gr = r + rr, gc = c + cc;
+                    int gl = gc > 0 ? gc - 1 : gc;
+                    int gR = gc + 1 < n ? gc + 1 : gc;
+                    int gu = gr > 0 ? gr - 1 : gr;
+                    int gd = gr + 1 < n ? gr + 1 : gr;
+                    float nx = (float)(t->height[gr * n + gl] - t->height[gr * n + gR]);
+                    float ny = cs * 2.f * (gl == gc || gR == gc ? 0.5f : 1.f);
+                    float nz = (float)(t->height[gu * n + gc] - t->height[gd * n + gc]);
+                    if (rr == 0 && cc == 0) { n00x = nx; n00y = ny; n00z = nz; }
+                    else if (rr == 0 && cc == 1) { n10x = nx; n10y = ny; n10z = nz; }
+                    else if (rr == 1 && cc == 0) { n01x = nx; n01y = ny; n01z = nz; }
+                    else { n11x = nx; n11y = ny; n11z = nz; }
+                }
+            }
+            push_vert(&verts[cursor++], &p00, u0, v0, n00x, n00y, n00z, 1, 1, 1);
+            push_vert(&verts[cursor++], &p10, u1, v0, n10x, n10y, n10z, 1, 1, 1);
+            push_vert(&verts[cursor++], &p11, u1, v1, n11x, n11y, n11z, 1, 1, 1);
+            push_vert(&verts[cursor++], &p00, u0, v0, n00x, n00y, n00z, 1, 1, 1);
+            push_vert(&verts[cursor++], &p11, u1, v1, n11x, n11y, n11z, 1, 1, 1);
+            push_vert(&verts[cursor++], &p01, u0, v1, n01x, n01y, n01z, 1, 1, 1);
+        }
+    }
+    view->batches[0].first = 0;
+    view->batches[0].count = cursor;
+    view->batches[0].tex = view->textures[0];
+    view->batches[0].kind = 0x8000;
+    view->nbatches = 1;
+    view->cx = 0.f;
+    view->cy = (miny + maxy) * 0.5f;
+    view->cz = 0.f;
+    view->extent = half * 2.f;
+    glBindBuffer(GL_ARRAY_BUFFER, view->vbo);
+    glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)((size_t)cursor * sizeof *verts), verts, GL_STATIC_DRAW);
+    free(verts);
+}
+
 void gl_set_image(GlView *view, const Image *image) {
     drop_assets(view);
     view->is_picture = 1;
