@@ -225,7 +225,44 @@ void world_free(WorldScene *s) {
     }
     free(s->models);
     free(s->instances);
+    free(s->lines);
+    free(s->focuses);
     memset(s, 0, sizeof *s);
+}
+
+static int add_focus(WorldScene *s, const char *label, float x, float y, float z, float ext) {
+    WorldFocus *g = realloc(s->focuses, (size_t)(s->nfocuses + 1) * sizeof *g);
+    WorldFocus *f;
+    if (!g) return -1;
+    s->focuses = g;
+    f = &s->focuses[s->nfocuses++];
+    snprintf(f->label, sizeof f->label, "%s", label);
+    f->x = x; f->y = y; f->z = z; f->extent = ext;
+    return 0;
+}
+
+static int add_line(WorldScene *s, float x0, float y0, float z0,
+                    float x1, float y1, float z1, float r, float g, float b) {
+    WorldLine *arr = realloc(s->lines, (size_t)(s->nlines + 1) * sizeof *arr);
+    WorldLine *l;
+    if (!arr) return -1;
+    s->lines = arr;
+    l = &s->lines[s->nlines++];
+    l->x0 = x0; l->y0 = y0; l->z0 = z0;
+    l->x1 = x1; l->y1 = y1; l->z1 = z1;
+    l->r = r; l->g = g; l->b = b;
+    return 0;
+}
+
+static float sample_patch_y(const TerrainPatch *patch, double wx, double wz) {
+    double cs = (double)patch->cell_size;
+    int c = (int)floor(wx / cs) - patch->origin_x;
+    int r = (int)floor(wz / cs) - patch->origin_y;
+    if (c < 0) c = 0;
+    if (r < 0) r = 0;
+    if (c >= patch->size) c = patch->size - 1;
+    if (r >= patch->size) r = patch->size - 1;
+    return (float)patch->height[r * patch->size + c];
 }
 
 int world_load_for_patch(const char *smp_path, TerrainPatch *patch,
@@ -351,11 +388,12 @@ int world_load_for_patch(const char *smp_path, TerrainPatch *patch,
 
 int world_add_mission(WorldScene *scene, const Mission *mission,
                       const TerrainPatch *patch, const char *smp_path) {
-    char dir[1024], objdir[1280];
+    char dir[1024], objdir[1280], fam_path[1280], want[264], stem[256];
+    const char *base, *dot;
     double cs, cx, cz;
-    float yaw = 0.f;
+    const double turn = 6.28318530717958647692 / 65536.0;
     int i;
-    if (!scene || !mission || !patch || patch->size < 2 || mission->nflights <= 0) {
+    if (!scene || !mission || !patch || patch->size < 2) {
         return 0;
     }
     dirname_of(smp_path, dir, sizeof dir);
@@ -365,42 +403,102 @@ int world_add_mission(WorldScene *scene, const Mission *mission,
     cs = (double)patch->cell_size;
     cx = ((double)patch->origin_x + (double)(patch->size - 1) * 0.5) * cs;
     cz = ((double)patch->origin_y + (double)(patch->size - 1) * 0.5) * cs;
-    if (mission->nwaypoints >= 2) {
-        float dx = mission->waypoints[1].x - mission->waypoints[0].x;
-        float dz = mission->waypoints[1].z - mission->waypoints[0].z;
-        if (dx * dx + dz * dz > 1.f) {
-            yaw = atan2f(dx, dz);
+
+    /* 1. Spawn embedded SMF ground INS instances using NCAPE.FAM. */
+    if (mission->ins_blob && mission->ins_size >= 4) {
+        FamEntry *fam = NULL;
+        int nfam = 0;
+        base = strrchr(smp_path, '/');
+        base = base ? base + 1 : smp_path;
+        dot = strrchr(base, '.');
+        {
+            size_t slen = dot ? (size_t)(dot - base) : strlen(base);
+            if (slen >= sizeof stem) slen = sizeof stem - 1;
+            memcpy(stem, base, slen);
+            stem[slen] = 0;
+        }
+        snprintf(want, sizeof want, "%s.fam", stem);
+        if (find_ci(dir, want, fam_path, sizeof fam_path) == 0 &&
+            load_fam(fam_path, &fam, &nfam) == 0) {
+            size_t pos = 0;
+            while (pos + 4 <= mission->ins_size) {
+                uint32_t rlen = ru32(mission->ins_blob + pos);
+                const uint8_t *body = mission->ins_blob + pos + 4;
+                if (rlen == 0 || pos + 4 + rlen > mission->ins_size) break;
+                if (rlen == 82 && (ru32(body + 0x10) & 0x1000u) == 0) {
+                    double x = rf64(body + 0x14), y = rf64(body + 0x1c), z = rf64(body + 0x24);
+                    const FamEntry *fe = fam_lookup(fam, nfam, ru16(body + 0x36));
+                    if (fe && fe->model[0]) {
+                        int mi = find_or_add_model(scene, fe, objdir);
+                        if (mi >= 0 && scene->models[mi].valid) {
+                            WorldInstance *g = realloc(scene->instances,
+                                                       (size_t)(scene->ninstances + 1) * sizeof *g);
+                            if (g) {
+                                WorldInstance *wi;
+                                scene->instances = g;
+                                wi = &scene->instances[scene->ninstances++];
+                                wi->model_idx = mi;
+                                wi->x = (float)(x - cx);
+                                wi->y = (float)y;
+                                wi->z = (float)(z - cz);
+                                wi->rot[0] = (float)(ru16(body + 0x2c) * turn);
+                                wi->rot[1] = (float)(ru16(body + 0x2e) * turn);
+                                wi->rot[2] = (float)(ru16(body + 0x30) * turn);
+                            }
+                        }
+                    }
+                }
+                pos += 4 + rlen;
+            }
+            free(fam);
         }
     }
+
+    /* 2. Spawn aircraft flights at their true route wp[0] + emit route lines. */
     for (i = 0; i < mission->nflights; i++) {
         const MissionFlight *f = &mission->flights[i];
-        char stem[32];
-        char *dot;
+        FamEntry fe;
+        char fstem[32];
+        char *fdot;
         int mi;
-        uint32_t k;
-        float bx, by, bz;
+        uint32_t k, w;
+        float bx, by, bz, yaw = 0.f;
+        float lr = 0.95f, lg = 0.85f, lb = 0.25f;
+        if (f->side == 1) { lr = 0.35f; lg = 0.72f; lb = 1.0f; }
+        else if (f->side == 0) { lr = 1.0f; lg = 0.32f; lb = 0.28f; }
         if (!f->model[0]) continue;
-        snprintf(stem, sizeof stem, "%s", f->model);
-        dot = strrchr(stem, '.');
-        if (dot) *dot = 0;
-        {
-            FamEntry fe;
-            memset(&fe, 0, sizeof fe);
-            snprintf(fe.model, sizeof fe.model, "%s", stem);
-            mi = find_or_add_model(scene, &fe, objdir);
-        }
+        snprintf(fstem, sizeof fstem, "%s", f->model);
+        fdot = strrchr(fstem, '.');
+        if (fdot) *fdot = 0;
+        memset(&fe, 0, sizeof fe);
+        snprintf(fe.model, sizeof fe.model, "%s", fstem);
+        mi = find_or_add_model(scene, &fe, objdir);
         if (mi < 0 || !scene->models[mi].valid) continue;
-        if (i == 0 && mission->nwaypoints > 0) {
-            bx = (float)((double)mission->waypoints[0].x - cx);
-            by = mission->waypoints[0].y;
-            bz = (float)((double)mission->waypoints[0].z - cz);
+
+        if (f->wp_count > 0 && f->first_wp < (uint32_t)mission->nwaypoints) {
+            const MissionWaypoint *w0 = &mission->waypoints[f->first_wp];
+            bx = (float)((double)w0->x - cx);
+            by = w0->y;
+            bz = (float)((double)w0->z - cz);
+            if (f->wp_count >= 2 && f->first_wp + 1 < (uint32_t)mission->nwaypoints) {
+                const MissionWaypoint *w1 = &mission->waypoints[f->first_wp + 1];
+                float dx = w1->x - w0->x, dz = w1->z - w0->z;
+                /* Local -Z is nose-forward, and Ry(yaw)*(0,0,-1) = (-sin, 0, -cos). */
+                if (dx * dx + dz * dz > 1.f) yaw = atan2f(-dx, -dz);
+            }
+            for (w = 0; w + 1 < f->wp_count &&
+                        f->first_wp + w + 1 < (uint32_t)mission->nwaypoints; w++) {
+                const MissionWaypoint *a = &mission->waypoints[f->first_wp + w];
+                const MissionWaypoint *b = &mission->waypoints[f->first_wp + w + 1];
+                add_line(scene,
+                         (float)((double)a->x - cx), a->y, (float)((double)a->z - cz),
+                         (float)((double)b->x - cx), b->y, (float)((double)b->z - cz),
+                         lr, lg, lb);
+            }
         } else {
-            /* Spread additional flights near the patch center at their real altitude. */
-            float angle = (float)i * 1.1f;
-            float dist = 120.f + (float)(i % 6) * 140.f;
-            bx = cosf(angle) * dist;
+            bx = 0.f;
             by = (float)f->alt_ft * 0.17411f;
-            bz = sinf(angle) * dist;
+            bz = 0.f;
         }
         for (k = 0; k < f->count && k < 4; k++) {
             WorldInstance *g = realloc(scene->instances,
@@ -410,7 +508,6 @@ int world_add_mission(WorldScene *scene, const Mission *mission,
             scene->instances = g;
             wi = &scene->instances[scene->ninstances++];
             wi->model_idx = mi;
-            /* Loose fingertip/echelon formation so wingmen are clearly visible. */
             wi->x = bx + (float)k * 32.f;
             wi->y = by + (float)k * 2.f;
             wi->z = bz - (float)k * 36.f;
@@ -418,13 +515,54 @@ int world_add_mission(WorldScene *scene, const Mission *mission,
             wi->rot[1] = 0.f;
             wi->rot[2] = yaw;
         }
-        if (i == 0) {
-            scene->has_focus = 1;
-            scene->focus_x = bx + 28.f;
-            scene->focus_y = by + 2.f;
-            scene->focus_z = bz - 30.f;
-            scene->focus_extent = 190.f;
+        add_focus(scene, f->name, bx + 20.f, by + 2.f, bz - 20.f, 190.f);
+    }
+
+    /* 3. Spawn mobile ships (y=0) and vehicles (y=ground) from mission->units. */
+    for (i = 0; i < mission->nunits; i++) {
+        const MissionUnit *u = &mission->units[i];
+        FamEntry fe;
+        char ustem[32];
+        char *udot;
+        int mi;
+        float ux, uy, uz;
+        if (!u->has_pos || !u->model[0]) continue;
+        snprintf(ustem, sizeof ustem, "%s", u->model);
+        udot = strrchr(ustem, '.');
+        if (udot) *udot = 0;
+        memset(&fe, 0, sizeof fe);
+        snprintf(fe.model, sizeof fe.model, "%s", ustem);
+        mi = find_or_add_model(scene, &fe, objdir);
+        if (mi < 0 || !scene->models[mi].valid) continue;
+        ux = (float)((double)u->x - cx);
+        uz = (float)((double)u->z - cz);
+        uy = (u->kind == 2) ? 0.f : sample_patch_y(patch, (double)u->x, (double)u->z);
+        {
+            WorldInstance *g = realloc(scene->instances,
+                                       (size_t)(scene->ninstances + 1) * sizeof *g);
+            WorldInstance *wi;
+            if (!g) return -1;
+            scene->instances = g;
+            wi = &scene->instances[scene->ninstances++];
+            wi->model_idx = mi;
+            wi->x = ux;
+            wi->y = uy;
+            wi->z = uz;
+            wi->rot[0] = 0.f;
+            wi->rot[1] = 0.f;
+            wi->rot[2] = u->yaw;
         }
+        if (u->kind == 2) {
+            add_focus(scene, u->label[0] ? u->label : u->model, ux, uy + 15.f, uz, 380.f);
+        }
+    }
+
+    if (scene->nfocuses > 0) {
+        scene->has_focus = 1;
+        scene->focus_x = scene->focuses[0].x;
+        scene->focus_y = scene->focuses[0].y;
+        scene->focus_z = scene->focuses[0].z;
+        scene->focus_extent = scene->focuses[0].extent;
     }
     return 0;
 }

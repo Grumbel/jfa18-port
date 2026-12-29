@@ -280,6 +280,7 @@ static void usage(void) {
             "  --zoom N        Frame scale, by default 1\n"
             "  --region X,Y    Center cell for .smp terrain (default 720,2480)\n"
             "  --patch N       Cells per side for .smp terrain (default 128)\n"
+            "  --focus N       Mission entity index to focus (Tab/[ / ] cycles)\n"
             "  --wire          Draw edges\n"
             "  --faces 1|2|3   1 textured faces, 2 plain faces, 3 both (default)\n"
             "  --check         Parse every .3dg in a directory and report mismatches\n");
@@ -327,14 +328,21 @@ static int view_load(View *v, const char *path, int rx, int ry, int patch) {
             fprintf(stderr, "%s: %s\n", base, err);
             return -1;
         }
-        printf("%s  \"%s\"  %d flights  %d wps  %d plugins  %d ins\n",
-               base, v->mission.title, v->mission.nflights,
+        printf("%s  \"%s\"  %d flights  %d units  %d wps  %d plugins  %d ins\n",
+               base, v->mission.title, v->mission.nflights, v->mission.nunits,
                v->mission.nwaypoints, v->mission.nplugins, v->mission.n_ins);
         for (i = 0; i < v->mission.nflights; i++) {
             const MissionFlight *f = &v->mission.flights[i];
-            printf("  [%2d] %ux %-22s (%-12s) side=%u route=%u alt=%uft spd=%ukts\n",
-                   i, f->count, f->name, f->model, f->side, f->route_idx,
+            printf("  [%2d] %ux %-22s (%-12s) side=%u wp=%u..+%u alt=%uft spd=%ukts\n",
+                   i, f->count, f->name, f->model, f->side, f->first_wp, f->wp_count,
                    f->alt_ft, f->speed_kts);
+        }
+        for (i = 0; i < v->mission.nunits; i++) {
+            const MissionUnit *u = &v->mission.units[i];
+            if (u->kind == 2) {
+                printf("  [ship] %-20s (%-10s) side=%u pos=(%.0f,%.0f)\n",
+                       u->label, u->model, u->side, u->x, u->z);
+            }
         }
         if (v->mission.nwaypoints > 0) {
             cx = (int)(v->mission.waypoints[0].x / 285.61328f);
@@ -436,7 +444,7 @@ int main(int argc, char **argv) {
     float pitch = 26.f * 3.14159265f / 180.f;
     float zoom = 1.f;
     int wire = 0, which = 3, check = 0;
-    int region_x = 720, region_y = 2480, patch = 128;
+    int region_x = 720, region_y = 2480, patch = 128, focus_idx = 0;
     int i;
     for (i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "-h") || !strcmp(argv[i], "--help")) {
@@ -467,6 +475,8 @@ int main(int argc, char **argv) {
                 fprintf(stderr, "--patch must be 4..512\n");
                 return 1;
             }
+        } else if (!strcmp(argv[i], "--focus") && i + 1 < argc) {
+            focus_idx = atoi(argv[++i]);
         } else if (!strcmp(argv[i], "--wire")) {
             wire = 1;
         } else if (!strcmp(argv[i], "--faces") && i + 1 < argc) {
@@ -597,6 +607,17 @@ int main(int argc, char **argv) {
             goto done;
         }
         upload_view(gl, &view);
+        if (view.world.nfocuses > 0) {
+            int fi = focus_idx % view.world.nfocuses;
+            if (fi < 0) fi += view.world.nfocuses;
+            gl_set_focus(gl, view.world.focuses[fi].x, view.world.focuses[fi].y,
+                         view.world.focuses[fi].z, view.world.focuses[fi].extent);
+            snprintf(view.title, sizeof view.title, "%s  [%d/%d %s]",
+                     strrchr(files[index], '/') ? strrchr(files[index], '/') + 1 : files[index],
+                     fi + 1, view.world.nfocuses, view.world.focuses[fi].label);
+            SDL_SetWindowTitle(window, view.title);
+            printf("  focus [%d/%d]: %s\n", fi + 1, view.world.nfocuses, view.world.focuses[fi].label);
+        }
         gl_draw(gl, yaw, pitch, zoom, which, wire);
         if (shot) {
             uint8_t *rgb = malloc((size_t)px * (size_t)py * 3);
@@ -652,6 +673,19 @@ int main(int argc, char **argv) {
                             view_load(&view, files[index], region_x, region_y, patch);
                             SDL_SetWindowTitle(window, view.title);
                             upload = 1;
+                        } else if ((key == SDLK_TAB || key == SDLK_RIGHTBRACKET || key == SDLK_LEFTBRACKET) &&
+                                   view.world.nfocuses > 0) {
+                            int dir = (key == SDLK_LEFTBRACKET) ? -1 : 1;
+                            const WorldFocus *wf;
+                            focus_idx = (focus_idx + dir + view.world.nfocuses) % view.world.nfocuses;
+                            wf = &view.world.focuses[focus_idx];
+                            gl_set_focus(gl, wf->x, wf->y, wf->z, wf->extent);
+                            snprintf(view.title, sizeof view.title, "%s  [%d/%d %s]",
+                                     strrchr(files[index], '/') ? strrchr(files[index], '/') + 1 : files[index],
+                                     focus_idx + 1, view.world.nfocuses, wf->label);
+                            SDL_SetWindowTitle(window, view.title);
+                            printf("  focus [%d/%d]: %s\n", focus_idx + 1, view.world.nfocuses, wf->label);
+                            redraw = 1;
                         } else if (key == SDLK_W) {
                             wire = !wire;
                             redraw = 1;

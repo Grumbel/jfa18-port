@@ -26,10 +26,25 @@ typedef struct {
 } WorldInstance;
 
 typedef struct {
+    float x0, y0, z0;
+    float x1, y1, z1;
+    float r, g, b;
+} WorldLine;
+
+typedef struct {
+    char label[64];
+    float x, y, z, extent;
+} WorldFocus;
+
+typedef struct {
     WorldModel *models;
     int nmodels;
     WorldInstance *instances;
     int ninstances;
+    WorldLine *lines;
+    int nlines;
+    WorldFocus *focuses;
+    int nfocuses;
     int has_focus;
     float focus_x, focus_y, focus_z, focus_extent;
 } WorldScene;

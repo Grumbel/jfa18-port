@@ -54,6 +54,8 @@ struct GlView {
     int nmodels;
     GlInstance *instances;
     int ninstances;
+    GLuint line_vao, line_vbo;
+    int nline_verts;
     GLuint picture;
     int pic_w, pic_h;
     int is_picture;
@@ -212,6 +214,9 @@ static void drop_assets(GlView *view) {
     free(view->instances);
     view->instances = NULL;
     view->ninstances = 0;
+    if (view->line_vbo) { glDeleteBuffers(1, &view->line_vbo); view->line_vbo = 0; }
+    if (view->line_vao) { glDeleteVertexArrays(1, &view->line_vao); view->line_vao = 0; }
+    view->nline_verts = 0;
     if (view->picture) {
         glDeleteTextures(1, &view->picture);
         view->picture = 0;
@@ -679,6 +684,29 @@ void gl_set_terrain(GlView *view, const TerrainPatch *t, const WorldScene *world
                 view->instances[i].rot[2] = world->instances[i].rot[2];
             }
         }
+        if (world->nlines > 0 && world->lines) {
+            Vert *lv = calloc((size_t)world->nlines * 2u, sizeof *lv);
+            if (lv) {
+                for (i = 0; i < world->nlines; i++) {
+                    const WorldLine *wl = &world->lines[i];
+                    TdgVec a = {wl->x0, wl->y0, wl->z0};
+                    TdgVec b = {wl->x1, wl->y1, wl->z1};
+                    push_vert(&lv[i * 2], &a, 0, 0, 0, 1, 0, wl->r, wl->g, wl->b);
+                    push_vert(&lv[i * 2 + 1], &b, 0, 0, 0, 1, 0, wl->r, wl->g, wl->b);
+                }
+                glGenVertexArrays(1, &view->line_vao);
+                glGenBuffers(1, &view->line_vbo);
+                glBindVertexArray(view->line_vao);
+                glBindBuffer(GL_ARRAY_BUFFER, view->line_vbo);
+                setup_vao_attribs();
+                glBufferData(GL_ARRAY_BUFFER,
+                             (GLsizeiptr)((size_t)world->nlines * 2u * sizeof *lv),
+                             lv, GL_STATIC_DRAW);
+                glBindVertexArray(0);
+                view->nline_verts = world->nlines * 2;
+                free(lv);
+            }
+        }
         if (world->has_focus) {
             view->cx = world->focus_x;
             view->cy = world->focus_y;
@@ -686,6 +714,14 @@ void gl_set_terrain(GlView *view, const TerrainPatch *t, const WorldScene *world
             view->extent = world->focus_extent;
         }
     }
+}
+
+void gl_set_focus(GlView *view, float x, float y, float z, float extent) {
+    if (!view) return;
+    view->cx = x;
+    view->cy = y;
+    view->cz = z;
+    view->extent = extent > 1.f ? extent : 1.f;
 }
 
 void gl_set_image(GlView *view, const Image *image) {
@@ -865,6 +901,13 @@ void gl_draw(GlView *view, float yaw, float pitch, float zoom, int which, int wi
             glUniformMatrix3fv(view->u_obj_rot, 1, GL_FALSE, m);
             glBindVertexArray(gm->vao);
             draw_batches(view, gm->batches, gm->nbatches, which, wire);
+        }
+        if (view->line_vao && view->nline_verts > 0) {
+            glUniform3f(view->u_obj_pos, 0.f, 0.f, 0.f);
+            glUniformMatrix3fv(view->u_obj_rot, 1, GL_FALSE, IDENT);
+            glUniform1i(view->u_use_tex, 0);
+            glBindVertexArray(view->line_vao);
+            glDrawArrays(GL_LINES, 0, view->nline_verts);
         }
         glBindVertexArray(0);
         glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
