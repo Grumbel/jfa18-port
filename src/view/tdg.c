@@ -769,7 +769,18 @@ static int walk(Parse *p, uint32_t start, int depth) {
             if (d && follow(p, payload + d * 4u, depth)) {
                 return -1;
             }
-        } else if (typ == 0x20000 || typ == 0x50000 || typ == 0x30000 ||
+        } else if (typ == 0x50000) {
+            /* 0x5afc90 selects the first LOD whose max_dist covers the view
+               and returns 0, stopping sibling LODs. Take the highest-detail
+               entry so fa18view does not stack every LOD on top of each other. */
+            uint16_t val = ru16(p->b + payload);
+            if (val) {
+                if (follow(p, resolve(p, payload, val), depth)) {
+                    return -1;
+                }
+                return 0;
+            }
+        } else if (typ == 0x20000 || typ == 0x30000 ||
                    typ == 0x80000 || typ == 0x60000 ||
                    typ == 0xd0000 || typ == 0xf0000) {
             uint16_t val = ru16(p->b + payload);
