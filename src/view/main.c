@@ -10,6 +10,7 @@
 #include "image.h"
 #include "tdg.h"
 #include "terrain.h"
+#include "world.h"
 
 #include <SDL3/SDL.h>
 #include <ctype.h>
@@ -285,6 +286,7 @@ static void usage(void) {
 typedef struct {
     TdgMesh mesh;
     TerrainPatch terrain;
+    WorldScene world;
     Image *textures;
     Image picture;
     int is_picture;
@@ -301,6 +303,7 @@ static void view_clear(View *v) {
         free(v->textures);
     }
     tdg_free(&v->mesh);
+    world_free(&v->world);
     terrain_free(&v->terrain);
     image_free(&v->picture);
     memset(v, 0, sizeof *v);
@@ -318,12 +321,13 @@ static int view_load(View *v, const char *path, int rx, int ry, int patch) {
             fprintf(stderr, "%s: %s\n", base, err);
             return -1;
         }
+        world_load_for_patch(path, &v->terrain, &v->world, err, sizeof err);
         v->is_terrain = 1;
         snprintf(v->title, sizeof v->title,
-                 "%s  %dx%d cells @ (%d,%d)  %dx%d",
+                 "%s  %dx%d cells @ (%d,%d)  %d objs (%d models)",
                  base, v->terrain.size, v->terrain.size,
                  v->terrain.origin_x, v->terrain.origin_y,
-                 v->terrain.grid_w, v->terrain.grid_h);
+                 v->world.ninstances, v->world.nmodels);
         printf("%s\n", v->title);
         return 0;
     }
@@ -378,7 +382,7 @@ static void upload_view(GlView *gl, const View *view) {
     if (view->is_picture) {
         gl_set_image(gl, &view->picture);
     } else if (view->is_terrain) {
-        gl_set_terrain(gl, &view->terrain);
+        gl_set_terrain(gl, &view->terrain, &view->world);
     } else {
         gl_set_mesh(gl, &view->mesh, view->textures);
     }

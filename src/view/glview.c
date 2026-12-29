@@ -9,6 +9,7 @@
 
 #include <epoxy/gl.h>
 
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -24,10 +25,24 @@ typedef struct {
     uint16_t kind;
 } Batch;
 
+typedef struct {
+    GLuint vao, vbo;
+    GLuint *textures;
+    int ntex;
+    Batch *batches;
+    int nbatches;
+} GlModel;
+
+typedef struct {
+    int model_idx;
+    float x, y, z;
+    float rot[3];
+} GlInstance;
+
 struct GlView {
     GLuint program;
     GLint u_mode, u_center, u_yaw, u_pitch, u_scale, u_view, u_extent;
-    GLint u_tex, u_use_tex;
+    GLint u_tex, u_use_tex, u_obj_pos, u_obj_rot, u_fog_range;
     GLuint vao, vbo;
     GLuint fbo, color, depth;
     int width, height;
@@ -35,9 +50,14 @@ struct GlView {
     int ntex;
     Batch *batches;
     int nbatches;
+    GlModel *models;
+    int nmodels;
+    GlInstance *instances;
+    int ninstances;
     GLuint picture;
     int pic_w, pic_h;
     int is_picture;
+    int is_terrain;
     float cx, cy, cz, extent;
 };
 
@@ -60,18 +80,29 @@ static const char *VERT_SRC =
     "uniform float u_scale;\n"
     "uniform vec2 u_view;\n"
     "uniform float u_extent;\n"
+    "uniform vec3 u_obj_pos;\n"
+    "uniform mat3 u_obj_rot;\n"
     "out vec2 v_uv;\n"
     "out vec3 v_n;\n"
     "out vec3 v_color;\n"
+    "out float v_dist;\n"
     "void main() {\n"
     "    v_color = a_color;\n"
+    "    v_uv = a_uv;\n"
+    "    v_dist = 0.0;\n"
     "    if (u_mode == 1) {\n"
     "        gl_Position = vec4(a_pos.xy, 0.0, 1.0);\n"
-    "        v_uv = a_uv;\n"
     "        v_n = a_n;\n"
     "        return;\n"
     "    }\n"
-    "    vec3 p = a_pos - u_center;\n"
+    "    if (u_mode == 3) {\n"
+    "        gl_Position = vec4(a_pos.xy, 0.9999, 1.0);\n"
+    "        v_n = vec3(0.0, 1.0, 0.0);\n"
+    "        return;\n"
+    "    }\n"
+    "    vec3 wp = u_obj_rot * a_pos + u_obj_pos;\n"
+    "    vec3 wn = u_obj_rot * a_n;\n"
+    "    vec3 p = wp - u_center;\n"
     "    float cy = cos(u_yaw);\n"
     "    float sy = sin(u_yaw);\n"
     "    float cp = cos(u_pitch);\n"
@@ -80,11 +111,23 @@ static const char *VERT_SRC =
     "    float zr = -sy * p.x + cy * p.z;\n"
     "    float yr = cp * p.y - sp * zr;\n"
     "    float zc = sp * p.y + cp * zr;\n"
+    "    v_n = wn;\n"
+    "    if (u_mode == 2) {\n"
+    "        float cam_d = u_extent;\n"
+    "        float zeye = cam_d - zc;\n"
+    "        float near_p = max(1.0, cam_d * 0.005);\n"
+    "        float far_p = max(near_p * 500.0, cam_d * 10.0);\n"
+    "        float aspect = u_view.x / max(1.0, u_view.y);\n"
+    "        float f = 1.0 / tan(0.4537856);\n"
+    "        v_dist = zeye;\n"
+    "        gl_Position = vec4(xr * f / aspect, yr * f,\n"
+    "                           (far_p + near_p) / (far_p - near_p) * zeye - 2.0 * far_p * near_p / (far_p - near_p),\n"
+    "                           zeye);\n"
+    "        return;\n"
+    "    }\n"
     "    gl_Position = vec4(xr * u_scale * 2.0 / u_view.x,\n"
     "                       yr * u_scale * 2.0 / u_view.y,\n"
     "                       clamp(-zc / u_extent, -1.0, 1.0), 1.0);\n"
-    "    v_uv = a_uv;\n"
-    "    v_n = a_n;\n"
     "}\n";
 
 static const char *FRAG_SRC =
@@ -92,11 +135,21 @@ static const char *FRAG_SRC =
     "in vec2 v_uv;\n"
     "in vec3 v_n;\n"
     "in vec3 v_color;\n"
+    "in float v_dist;\n"
     "uniform sampler2D u_tex;\n"
     "uniform int u_use_tex;\n"
     "uniform int u_mode;\n"
+    "uniform vec2 u_fog_range;\n"
     "layout(location = 0) out vec4 frag;\n"
     "void main() {\n"
+    "    if (u_mode == 3) {\n"
+    "        float t = clamp(v_uv.y, 0.0, 1.0);\n"
+    "        vec3 horizon = vec3(0.76, 0.83, 0.92);\n"
+    "        vec3 zenith  = vec3(0.32, 0.46, 0.82);\n"
+    "        vec3 col = mix(horizon, zenith, pow(t, 0.65));\n"
+    "        frag = vec4(col, 1.0);\n"
+    "        return;\n"
+    "    }\n"
     "    vec4 tex = texture(u_tex, v_uv);\n"
     "    if (u_mode == 1) {\n"
     "        if (tex.a < 0.5) discard;\n"
@@ -108,11 +161,15 @@ static const char *FRAG_SRC =
     "    if (len > 1e-8) {\n"
     "        vec3 n = v_n / len;\n"
     "        vec3 light = normalize(vec3(0.4, 0.8, 0.45));\n"
-    "        shade = 0.35 + 0.65 * abs(dot(n, light));\n"
+    "        shade = (u_mode == 2 ? 0.52 : 0.35) + (u_mode == 2 ? 0.68 : 0.65) * abs(dot(n, light));\n"
     "    }\n"
     "    if (u_use_tex != 0 && tex.a < 0.5) discard;\n"
-    "    vec3 color = u_use_tex != 0 ? tex.rgb : v_color;\n"
-    "    frag = vec4(color * shade, 1.0);\n"
+    "    vec3 color = (u_use_tex != 0 ? tex.rgb : v_color) * shade;\n"
+    "    if (u_mode == 2 && u_fog_range.y > u_fog_range.x) {\n"
+    "        float fog = clamp((v_dist - u_fog_range.x) / (u_fog_range.y - u_fog_range.x), 0.0, 1.0);\n"
+    "        color = mix(color, vec3(0.76, 0.83, 0.92), fog * fog);\n"
+    "    }\n"
+    "    frag = vec4(color, 1.0);\n"
     "}\n";
 
 static GLuint compile_shader(GLenum type, const char *src, char *err, size_t err_size) {
@@ -132,12 +189,29 @@ static GLuint compile_shader(GLenum type, const char *src, char *err, size_t err
 }
 
 static void drop_assets(GlView *view) {
+    int i;
     if (view->textures && view->ntex > 0) {
         glDeleteTextures(view->ntex, view->textures);
     }
     free(view->textures);
     view->textures = NULL;
     view->ntex = 0;
+    if (view->models) {
+        for (i = 0; i < view->nmodels; i++) {
+            GlModel *m = &view->models[i];
+            if (m->textures && m->ntex > 0) glDeleteTextures(m->ntex, m->textures);
+            free(m->textures);
+            free(m->batches);
+            if (m->vbo) glDeleteBuffers(1, &m->vbo);
+            if (m->vao) glDeleteVertexArrays(1, &m->vao);
+        }
+        free(view->models);
+        view->models = NULL;
+        view->nmodels = 0;
+    }
+    free(view->instances);
+    view->instances = NULL;
+    view->ninstances = 0;
     if (view->picture) {
         glDeleteTextures(1, &view->picture);
         view->picture = 0;
@@ -146,6 +220,7 @@ static void drop_assets(GlView *view) {
     view->batches = NULL;
     view->nbatches = 0;
     view->is_picture = 0;
+    view->is_terrain = 0;
     view->pic_w = view->pic_h = 0;
 }
 
@@ -282,6 +357,9 @@ GlView *gl_create(char *err, size_t err_size) {
     view->u_extent = glGetUniformLocation(program, "u_extent");
     view->u_tex = glGetUniformLocation(program, "u_tex");
     view->u_use_tex = glGetUniformLocation(program, "u_use_tex");
+    view->u_obj_pos = glGetUniformLocation(program, "u_obj_pos");
+    view->u_obj_rot = glGetUniformLocation(program, "u_obj_rot");
+    view->u_fog_range = glGetUniformLocation(program, "u_fog_range");
     glUseProgram(program);
     glUniform1i(view->u_tex, 0);
 
@@ -348,24 +426,27 @@ int gl_resize(GlView *view, int width, int height, char *err, size_t err_size) {
     return 0;
 }
 
-void gl_set_mesh(GlView *view, const TdgMesh *mesh, const Image *textures) {
+static void upload_mesh_buffers(const TdgMesh *mesh, const Image *textures,
+                                GLuint vbo, GLuint **out_tex, int *out_ntex,
+                                Batch **out_batches, int *out_nbatches) {
     uint32_t total = 0, cursor = 0, i;
     Vert *verts = NULL;
-    int bi;
-    drop_assets(view);
-    mesh_bounds(mesh, &view->cx, &view->cy, &view->cz, &view->extent);
+    Batch *batches = NULL;
+    GLuint *texs = NULL;
+    int ntex = 0, nbatches = 0, bi;
+    *out_tex = NULL;
+    *out_ntex = 0;
+    *out_batches = NULL;
+    *out_nbatches = 0;
     if (!mesh) {
         return;
     }
-    view->ntex = (int)mesh->ntex;
-    if (view->ntex > 0) {
-        view->textures = calloc((size_t)view->ntex, sizeof *view->textures);
-        if (!view->textures) {
-            view->ntex = 0;
-            return;
-        }
-        for (bi = 0; bi < view->ntex; bi++) {
-            view->textures[bi] = upload_texture(textures ? &textures[bi] : NULL);
+    ntex = (int)mesh->ntex;
+    if (ntex > 0) {
+        texs = calloc((size_t)ntex, sizeof *texs);
+        if (!texs) return;
+        for (bi = 0; bi < ntex; bi++) {
+            texs[bi] = upload_texture(textures ? &textures[bi] : NULL);
         }
     }
     for (i = 0; i < mesh->nfaces; i++) {
@@ -374,14 +455,16 @@ void gl_set_mesh(GlView *view, const TdgMesh *mesh, const Image *textures) {
         }
     }
     if (!total) {
+        *out_tex = texs;
+        *out_ntex = ntex;
         return;
     }
     verts = malloc((size_t)total * sizeof *verts);
-    view->batches = malloc((size_t)mesh->nfaces * sizeof *view->batches);
-    if (!verts || !view->batches) {
+    batches = malloc((size_t)mesh->nfaces * sizeof *batches);
+    if (!verts || !batches) {
         free(verts);
-        free(view->batches);
-        view->batches = NULL;
+        free(batches);
+        free(texs);
         return;
     }
     for (i = 0; i < mesh->nfaces; i++) {
@@ -389,21 +472,19 @@ void gl_set_mesh(GlView *view, const TdgMesh *mesh, const Image *textures) {
         GLuint tex = 0;
         float fr = 70.f / 255.f, fg = 110.f / 255.f, fb = 150.f / 255.f;
         uint16_t k;
-        if (face->count < 3) {
-            continue;
-        }
+        if (face->count < 3) continue;
         if (face->kind == 0x300 || face->kind == 0x301 || face->kind == 0xf00) {
             fr = 170.f / 255.f;
             fg = 90.f / 255.f;
             fb = 60.f / 255.f;
         }
-        if (face->tex != 0xffff && face->tex < mesh->ntex && view->textures) {
-            tex = view->textures[face->tex];
+        if (face->tex != 0xffff && face->tex < mesh->ntex && texs) {
+            tex = texs[face->tex];
         }
-        if (view->nbatches == 0 ||
-            view->batches[view->nbatches - 1].tex != tex ||
-            view->batches[view->nbatches - 1].kind != face->kind) {
-            Batch *batch = &view->batches[view->nbatches++];
+        if (nbatches == 0 ||
+            batches[nbatches - 1].tex != tex ||
+            batches[nbatches - 1].kind != face->kind) {
+            Batch *batch = &batches[nbatches++];
             batch->first = cursor;
             batch->count = 0;
             batch->tex = tex;
@@ -416,11 +497,7 @@ void gl_set_mesh(GlView *view, const TdgMesh *mesh, const Image *textures) {
             const TdgVec *p0 = &mesh->verts[c0->vertex];
             const TdgVec *p1 = &mesh->verts[c1->vertex];
             const TdgVec *p2 = &mesh->verts[c2->vertex];
-            float nx, ny, nz, r0, g0, b0, r1, g1, b1, r2, g2, b2;
-            /* A stored normal is already in model space, including the
-               0x40000 rotation. The polygon normal fills a corner the
-               file did not light. Per-corner values interpolate.
-               0xf00 stores a color and no normal. */
+            float nx = 0, ny = 1, nz = 0, r0, g0, b0, r1, g1, b1, r2, g2, b2;
             if (!c0->has_n || !c1->has_n || !c2->has_n) {
                 tri_normal(p0, p1, p2, &nx, &ny, &nz);
             }
@@ -436,15 +513,38 @@ void gl_set_mesh(GlView *view, const TdgMesh *mesh, const Image *textures) {
             push_vert(&verts[cursor++], p2, c2->u, c2->v,
                       c2->has_n ? c2->nx : nx, c2->has_n ? c2->ny : ny, c2->has_n ? c2->nz : nz,
                       r2, g2, b2);
-            view->batches[view->nbatches - 1].count += 3;
+            batches[nbatches - 1].count += 3;
         }
     }
-    glBindBuffer(GL_ARRAY_BUFFER, view->vbo);
+    glBindBuffer(GL_ARRAY_BUFFER, vbo);
     glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)((size_t)cursor * sizeof *verts), verts, GL_STATIC_DRAW);
     free(verts);
+    *out_tex = texs;
+    *out_ntex = ntex;
+    *out_batches = batches;
+    *out_nbatches = nbatches;
 }
 
-void gl_set_terrain(GlView *view, const TerrainPatch *t) {
+static void setup_vao_attribs(void) {
+    glEnableVertexAttribArray(0);
+    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, sizeof(Vert), (void *)0);
+    glEnableVertexAttribArray(1);
+    glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, sizeof(Vert), (void *)(3 * sizeof(float)));
+    glEnableVertexAttribArray(2);
+    glVertexAttribPointer(2, 3, GL_FLOAT, GL_FALSE, sizeof(Vert), (void *)(5 * sizeof(float)));
+    glEnableVertexAttribArray(3);
+    glVertexAttribPointer(3, 3, GL_FLOAT, GL_FALSE, sizeof(Vert), (void *)(8 * sizeof(float)));
+}
+
+void gl_set_mesh(GlView *view, const TdgMesh *mesh, const Image *textures) {
+    drop_assets(view);
+    mesh_bounds(mesh, &view->cx, &view->cy, &view->cz, &view->extent);
+    upload_mesh_buffers(mesh, textures, view->vbo,
+                        &view->textures, &view->ntex,
+                        &view->batches, &view->nbatches);
+}
+
+void gl_set_terrain(GlView *view, const TerrainPatch *t, const WorldScene *world) {
     int n, r, c;
     uint32_t total, cursor = 0;
     Vert *verts;
@@ -539,6 +639,7 @@ void gl_set_terrain(GlView *view, const TerrainPatch *t) {
     view->batches[0].tex = view->textures[0];
     view->batches[0].kind = 0x8000;
     view->nbatches = 1;
+    view->is_terrain = 1;
     view->cx = 0.f;
     view->cy = (miny + maxy) * 0.5f;
     view->cz = 0.f;
@@ -546,6 +647,38 @@ void gl_set_terrain(GlView *view, const TerrainPatch *t) {
     glBindBuffer(GL_ARRAY_BUFFER, view->vbo);
     glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)((size_t)cursor * sizeof *verts), verts, GL_STATIC_DRAW);
     free(verts);
+
+    if (world && world->nmodels > 0 && world->ninstances > 0) {
+        int i;
+        view->models = calloc((size_t)world->nmodels, sizeof *view->models);
+        view->instances = calloc((size_t)world->ninstances, sizeof *view->instances);
+        if (view->models && view->instances) {
+            view->nmodels = world->nmodels;
+            for (i = 0; i < world->nmodels; i++) {
+                GlModel *gm = &view->models[i];
+                if (!world->models[i].valid) continue;
+                glGenVertexArrays(1, &gm->vao);
+                glGenBuffers(1, &gm->vbo);
+                glBindVertexArray(gm->vao);
+                glBindBuffer(GL_ARRAY_BUFFER, gm->vbo);
+                setup_vao_attribs();
+                upload_mesh_buffers(&world->models[i].mesh, world->models[i].textures,
+                                    gm->vbo, &gm->textures, &gm->ntex,
+                                    &gm->batches, &gm->nbatches);
+                glBindVertexArray(0);
+            }
+            view->ninstances = world->ninstances;
+            for (i = 0; i < world->ninstances; i++) {
+                view->instances[i].model_idx = world->instances[i].model_idx;
+                view->instances[i].x = world->instances[i].x;
+                view->instances[i].y = world->instances[i].y;
+                view->instances[i].z = world->instances[i].z;
+                view->instances[i].rot[0] = world->instances[i].rot[0];
+                view->instances[i].rot[1] = world->instances[i].rot[1];
+                view->instances[i].rot[2] = world->instances[i].rot[2];
+            }
+        }
+    }
 }
 
 void gl_set_image(GlView *view, const Image *image) {
@@ -583,8 +716,76 @@ static void upload_picture_quad(GlView *view) {
     glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)sizeof quad, quad, GL_STATIC_DRAW);
 }
 
-void gl_draw(GlView *view, float yaw, float pitch, float zoom, int which, int wire) {
+static void draw_batches(const GlView *view, const Batch *batches, int nbatches, int which, int wire) {
     int i;
+    for (i = 0; i < nbatches; i++) {
+        const Batch *batch = &batches[i];
+        if ((batch->kind == 0x8001 || batch->kind == 0x8000) && !(which & 1)) {
+            continue;
+        }
+        if ((batch->kind == 0x300 || batch->kind == 0x301 || batch->kind == 0xf00) &&
+            !(which & 2)) {
+            continue;
+        }
+        if (batch->tex && !wire) {
+            glUniform1i(view->u_use_tex, 1);
+            glBindTexture(GL_TEXTURE_2D, batch->tex);
+        } else {
+            glUniform1i(view->u_use_tex, 0);
+        }
+        glDrawArrays(GL_TRIANGLES, (GLint)batch->first, (GLsizei)batch->count);
+    }
+}
+
+/* Column-major 3x3 rotation matrix for NCAPE.INS instances.
+   rot[2] is heading/yaw around +Y (verified on the E-W runway at 2000,2496,
+   where all ARUN01B segments have rot=(0,0,90 deg) and step along +X).
+   rot[0] is pitch around X and rot[1] is roll around Z. */
+static void euler_mat3(const float rot[3], float m[9]) {
+    float cx = cosf(rot[0]), sx = sinf(rot[0]);
+    float cz = cosf(rot[1]), sz = sinf(rot[1]);
+    float cy = cosf(rot[2]), sy = sinf(rot[2]);
+    /* R = Ry(yaw) * Rx(pitch) * Rz(roll), stored column-major */
+    m[0] = cy * cz + sy * sx * sz;
+    m[1] = cx * sz;
+    m[2] = -sy * cz + cy * sx * sz;
+    m[3] = -cy * sz + sy * sx * cz;
+    m[4] = cx * cz;
+    m[5] = sy * sz + cy * sx * cz;
+    m[6] = sy * cx;
+    m[7] = -sx;
+    m[8] = cy * cx;
+}
+
+static void draw_sky_quad(const GlView *view) {
+    /* Static fullscreen triangle pair in NDC for the Arctic sky gradient. */
+    static const Vert SKY[6] = {
+        {-1, -1, 0, 0, 0.0f, 0, 1, 0, 1, 1, 1},
+        { 1, -1, 0, 1, 0.0f, 0, 1, 0, 1, 1, 1},
+        { 1,  1, 0, 1, 1.0f, 0, 1, 0, 1, 1, 1},
+        {-1, -1, 0, 0, 0.0f, 0, 1, 0, 1, 1, 1},
+        { 1,  1, 0, 1, 1.0f, 0, 1, 0, 1, 1, 1},
+        {-1,  1, 0, 0, 1.0f, 0, 1, 0, 1, 1, 1},
+    };
+    GLuint vao, vbo;
+    glGenVertexArrays(1, &vao);
+    glGenBuffers(1, &vbo);
+    glBindVertexArray(vao);
+    glBindBuffer(GL_ARRAY_BUFFER, vbo);
+    glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)sizeof SKY, SKY, GL_STREAM_DRAW);
+    setup_vao_attribs();
+    glDisable(GL_DEPTH_TEST);
+    glDepthMask(GL_FALSE);
+    glUniform1i(view->u_mode, 3);
+    glDrawArrays(GL_TRIANGLES, 0, 6);
+    glDepthMask(GL_TRUE);
+    glBindVertexArray(0);
+    glDeleteBuffers(1, &vbo);
+    glDeleteVertexArrays(1, &vao);
+}
+
+void gl_draw(GlView *view, float yaw, float pitch, float zoom, int which, int wire) {
+    static const float IDENT[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
     float extent, scale;
     if (!view || !view->fbo || !view->program) {
         return;
@@ -593,10 +794,17 @@ void gl_draw(GlView *view, float yaw, float pitch, float zoom, int which, int wi
     glViewport(0, 0, view->width, view->height);
     glDisable(GL_CULL_FACE);
     glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
-    glClearColor(236.f / 255.f, 236.f / 255.f, 232.f / 255.f, 1.f);
+    if (view->is_terrain) {
+        glClearColor(0.76f, 0.83f, 0.92f, 1.f);
+    } else {
+        glClearColor(236.f / 255.f, 236.f / 255.f, 232.f / 255.f, 1.f);
+    }
     glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
     glUseProgram(view->program);
     glActiveTexture(GL_TEXTURE0);
+    glUniform3f(view->u_obj_pos, 0.f, 0.f, 0.f);
+    glUniformMatrix3fv(view->u_obj_rot, 1, GL_FALSE, IDENT);
+    glUniform2f(view->u_fog_range, 0.f, 0.f);
     if (view->is_picture) {
         if (!view->picture) {
             return;
@@ -612,6 +820,49 @@ void gl_draw(GlView *view, float yaw, float pitch, float zoom, int which, int wi
         return;
     }
     extent = view->extent > 1e-6f ? view->extent : 1.f;
+    if (view->is_terrain) {
+        float cam_d = extent * 0.85f / (zoom > 0.05f ? zoom : 0.05f);
+        int i;
+        if (!wire) {
+            draw_sky_quad(view);
+        }
+        glUniform1i(view->u_mode, 2);
+        glUniform3f(view->u_center, view->cx, view->cy, view->cz);
+        glUniform1f(view->u_yaw, yaw);
+        glUniform1f(view->u_pitch, pitch);
+        glUniform1f(view->u_scale, 1.f);
+        glUniform2f(view->u_view, (float)view->width, (float)view->height);
+        glUniform1f(view->u_extent, cam_d);
+        glUniform2f(view->u_fog_range, extent * 0.9f, extent * 2.8f);
+        if (wire) {
+            glPolygonMode(GL_FRONT_AND_BACK, GL_LINE);
+            glDisable(GL_DEPTH_TEST);
+        } else {
+            glEnable(GL_DEPTH_TEST);
+            glDepthFunc(GL_LESS);
+        }
+        glBindVertexArray(view->vao);
+        glEnable(GL_POLYGON_OFFSET_FILL);
+        glPolygonOffset(1.0f, 2.0f);
+        draw_batches(view, view->batches, view->nbatches, which, wire);
+        glDisable(GL_POLYGON_OFFSET_FILL);
+        for (i = 0; i < view->ninstances; i++) {
+            const GlInstance *inst = &view->instances[i];
+            const GlModel *gm;
+            float m[9];
+            if (inst->model_idx < 0 || inst->model_idx >= view->nmodels) continue;
+            gm = &view->models[inst->model_idx];
+            if (!gm->vao || !gm->nbatches) continue;
+            euler_mat3(inst->rot, m);
+            glUniform3f(view->u_obj_pos, inst->x, inst->y, inst->z);
+            glUniformMatrix3fv(view->u_obj_rot, 1, GL_FALSE, m);
+            glBindVertexArray(gm->vao);
+            draw_batches(view, gm->batches, gm->nbatches, which, wire);
+        }
+        glBindVertexArray(0);
+        glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
+        return;
+    }
     scale = (float)(view->width < view->height ? view->width : view->height) * 0.42f / extent * zoom;
     glUniform1i(view->u_mode, 0);
     glUniform3f(view->u_center, view->cx, view->cy, view->cz);
@@ -628,23 +879,7 @@ void gl_draw(GlView *view, float yaw, float pitch, float zoom, int which, int wi
         glDepthFunc(GL_LESS);
     }
     glBindVertexArray(view->vao);
-    for (i = 0; i < view->nbatches; i++) {
-        Batch *batch = &view->batches[i];
-        if ((batch->kind == 0x8001 || batch->kind == 0x8000) && !(which & 1)) {
-            continue;
-        }
-        if ((batch->kind == 0x300 || batch->kind == 0x301 || batch->kind == 0xf00) &&
-            !(which & 2)) {
-            continue;
-        }
-        if (batch->tex && !wire) {
-            glUniform1i(view->u_use_tex, 1);
-            glBindTexture(GL_TEXTURE_2D, batch->tex);
-        } else {
-            glUniform1i(view->u_use_tex, 0);
-        }
-        glDrawArrays(GL_TRIANGLES, (GLint)batch->first, (GLsizei)batch->count);
-    }
+    draw_batches(view, view->batches, view->nbatches, which, wire);
     glBindVertexArray(0);
     glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
 }
