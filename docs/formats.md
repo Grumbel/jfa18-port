@@ -280,7 +280,13 @@ Known `.CMF` chunk IDs (all verified with PKWARE DCL `explode` on
       * `+0x24`: `u32 flight_size` (`1..8` on lead slot, `0xffffffff` on wingmen)
       * `+0x28`: `u32 route_idx`
     * **Plug-in array**: `u32 n_plugins`, followed by `n_plugins` × `68`-byte (`0x44`) records naming `Ncape/PLUGIN/*.PLG` files at `+0x08` (e.g. `SA18.PLG`, `SA10B.PLG`, `HAWKMED.PLG`, `GCI_SML2.PLG`)
-    * **Mobile unit array** (ships & vehicles): `u32 n_mobile`, followed by records containing unit name (`"CVN-76 USS Reagan"`, `"DD1"`, etc.) and `u32 n_wp` × `80`-byte (`0x50`) waypoints (`i32 x_ft, i32 y_ft, i32 z_ft`)
+    * **Mobile unit array** (ships & vehicles): `u32 n_mobile`, followed by `n_mobile` variable-length records:
+      * `+0x00`: `u32 index`, `+0x04`: `u32 side`, `+0x08`: `u32 db_id` (`FSHIPDB.DAT` when `kind == 2`, `FVEHIDB.DAT` when `kind == 1`), `+0x0c`: `u32 count`
+      * `+0x1c`: `u32 kind` (`1` = vehicle, `2` = ship)
+      * `+0x20`: `char name[32]` (`"CVN-76 USS Reagan"`, `"DD1"`, `"SA-8"`, ...)
+      * `+0x94`: `u32 n_wp`
+      * `+0x9c`: `n_wp` × `80`-byte (`0x50`) waypoints (`+0x1c`: `i32 x_ft, i32 y_ft, i32 z_ft`)
+    * **Route table**: `u32 n_routes`, followed by `n_routes` × `12`-byte records (`u32 lead_ac_idx, u32 first_wp, u32 wp_count`). Verified `last.first_wp + last.wp_count == n_wp` across `INSTANT2.CMF` (4), `Sink Rebel Destroyer.cmf` (4), `Iron Hand.cmf` (8), `Alpha Strike.cmf` (33), and `1A01AE.CMF` (76).
     * **Aircraft waypoint table**: `u32 n_wp`, followed by `n_wp` × `76`-byte (`0x4c`) waypoints (`i32 x_ft, i32 alt_ft, i32 z_ft, i32 speed_kts, ...`; multiply feet by `0.17411` for F18 world units)
     * Debriefing summary and condition strings (`"Summary"`, `"Debrief Statement"`)
 * `0x0050`: mission summary/strings (e.g. `1a01ae.bmp`, briefing audio `.wav`, short description)
