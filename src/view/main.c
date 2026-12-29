@@ -8,6 +8,7 @@
 
 #include "glview.h"
 #include "image.h"
+#include "mission.h"
 #include "tdg.h"
 #include "terrain.h"
 #include "world.h"
@@ -37,6 +38,7 @@ static int ends_with(const char *name, const char *ext) {
 
 static int is_mesh(const char *name) { return ends_with(name, ".3dg"); }
 static int is_terrain(const char *name) { return ends_with(name, ".smp"); }
+static int is_mission(const char *name) { return ends_with(name, ".cmf"); }
 static int is_picture(const char *name) {
     return ends_with(name, ".pcx") || ends_with(name, ".bmp") || ends_with(name, ".tga");
 }
@@ -265,8 +267,8 @@ static void usage(void) {
             "                [--zoom N] [--wire] [--region X,Y] [--patch N] [--check]\n"
             "                FILE-OR-DIRECTORY\n"
             "\n"
-            "Shows a .3dg mesh, a .smp terrain patch, or a .pcx/.bmp/.tga picture\n"
-            "from a Jane's F/A-18 install. A directory opens the first mesh; Left\n"
+            "Shows a .3dg mesh, a .smp terrain patch, a .cmf mission, or a\n"
+            ".pcx/.bmp/.tga picture from a Jane's F/A-18 install. A directory\n"
             "and Right move through the files there (or pan a .smp map). Drag to\n"
             "orbit, the wheel zooms. Keys 1, 2 and 3 pick the face set, W draws\n"
             "edges, and T switches between both face sets and the textured set.\n"
@@ -287,6 +289,7 @@ typedef struct {
     TdgMesh mesh;
     TerrainPatch terrain;
     WorldScene world;
+    Mission mission;
     Image *textures;
     Image picture;
     int is_picture;
@@ -305,6 +308,7 @@ static void view_clear(View *v) {
     tdg_free(&v->mesh);
     world_free(&v->world);
     terrain_free(&v->terrain);
+    mission_free(&v->mission);
     image_free(&v->picture);
     memset(v, 0, sizeof *v);
 }
@@ -316,6 +320,42 @@ static int view_load(View *v, const char *path, int rx, int ry, int patch) {
     const char *base = strrchr(path, '/');
     base = base ? base + 1 : path;
     view_clear(v);
+    if (is_mission(path)) {
+        char smp[1280];
+        int i, cx = rx, cy = ry;
+        if (mission_load(path, &v->mission, err, sizeof err)) {
+            fprintf(stderr, "%s: %s\n", base, err);
+            return -1;
+        }
+        printf("%s  \"%s\"  %d flights  %d wps  %d plugins  %d ins\n",
+               base, v->mission.title, v->mission.nflights,
+               v->mission.nwaypoints, v->mission.nplugins, v->mission.n_ins);
+        for (i = 0; i < v->mission.nflights; i++) {
+            const MissionFlight *f = &v->mission.flights[i];
+            printf("  [%2d] %ux %-22s (%-12s) side=%u route=%u alt=%uft spd=%ukts\n",
+                   i, f->count, f->name, f->model, f->side, f->route_idx,
+                   f->alt_ft, f->speed_kts);
+        }
+        if (v->mission.nwaypoints > 0) {
+            cx = (int)(v->mission.waypoints[0].x / 285.61328f);
+            cy = (int)(v->mission.waypoints[0].z / 285.61328f);
+        } else if (v->mission.max_x > v->mission.min_x) {
+            cx = (int)((v->mission.min_x + v->mission.max_x) * 0.5f / 285.61328f);
+            cy = (int)((v->mission.min_z + v->mission.max_z) * 0.5f / 285.61328f);
+        }
+        snprintf(smp, sizeof smp, "%s/Ncape/NCAPE.SMP", v->mission.game_root);
+        if (terrain_load_patch(smp, cx, cy, patch, &v->terrain, err, sizeof err)) {
+            fprintf(stderr, "%s: %s\n", smp, err);
+            return -1;
+        }
+        world_load_for_patch(smp, &v->terrain, &v->world, err, sizeof err);
+        world_add_mission(&v->world, &v->mission, &v->terrain, smp);
+        v->is_terrain = 1;
+        snprintf(v->title, sizeof v->title,
+                 "%s  \"%s\"  %d flights  %d objs",
+                 base, v->mission.title, v->mission.nflights, v->world.ninstances);
+        return 0;
+    }
     if (is_terrain(path)) {
         if (terrain_load_patch(path, rx, ry, patch, &v->terrain, err, sizeof err)) {
             fprintf(stderr, "%s: %s\n", base, err);

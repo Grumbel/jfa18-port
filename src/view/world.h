@@ -4,6 +4,7 @@
 #define FA18_WORLD_H
 
 #include "image.h"
+#include "mission.h"
 #include "tdg.h"
 #include "terrain.h"
 
@@ -29,6 +30,8 @@ typedef struct {
     int nmodels;
     WorldInstance *instances;
     int ninstances;
+    int has_focus;
+    float focus_x, focus_y, focus_z, focus_extent;
 } WorldScene;
 
 /* Loads NCAPE.FAM and NCAPE.INS next to smp_path, keeps all concrete
@@ -37,6 +40,10 @@ typedef struct {
    meshes (and textures) from Ncape/OBJECTS/. Returns 0 on success. */
 int world_load_for_patch(const char *smp_path, TerrainPatch *patch,
                          WorldScene *out, char *err, size_t err_size);
+/* Places lead + wingmen aircraft .3dg models for each mission flight over the
+   loaded terrain patch (using waypoint 0/1 heading when available). */
+int world_add_mission(WorldScene *scene, const Mission *mission,
+                      const TerrainPatch *patch, const char *smp_path);
 void world_free(WorldScene *scene);
 
 #endif

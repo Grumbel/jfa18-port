@@ -1,0 +1,378 @@
+/* SPDX-FileCopyrightText: Ingo Ruhnke <grumbel@gmail.com> */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+
+/* Reader for Jane's F/A-18 .CMF missions (CChunkFile + PKWARE DCL + SMF).
+   See docs/formats.md for the verified on-disk layout. */
+
+#include "mission.h"
+#include "dcl.h"
+
+#include <ctype.h>
+#include <dirent.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+
+#define UNITS_PER_FOOT 0.17411f
+
+static uint32_t ru32(const uint8_t *p) {
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) |
+           ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+static int32_t ri32(const uint8_t *p) {
+    return (int32_t)ru32(p);
+}
+
+static void set_err(char *err, size_t n, const char *msg) {
+    if (err && n) {
+        snprintf(err, n, "%s", msg);
+    }
+}
+
+static uint8_t *slurp(const char *path, size_t *out_sz) {
+    FILE *f = fopen(path, "rb");
+    long len;
+    uint8_t *buf;
+    if (!f) return NULL;
+    if (fseek(f, 0, SEEK_END) || (len = ftell(f)) < 0 || fseek(f, 0, SEEK_SET)) {
+        fclose(f);
+        return NULL;
+    }
+    buf = malloc((size_t)len);
+    if (!buf) {
+        fclose(f);
+        return NULL;
+    }
+    if (len > 0 && fread(buf, 1, (size_t)len, f) != (size_t)len) {
+        free(buf);
+        fclose(f);
+        return NULL;
+    }
+    fclose(f);
+    *out_sz = (size_t)len;
+    return buf;
+}
+
+static int find_ci(const char *dir, const char *want, char *out, size_t n) {
+    DIR *d = opendir(dir);
+    struct dirent *ent;
+    if (!d) return -1;
+    while ((ent = readdir(d))) {
+        const char *a = ent->d_name, *b = want;
+        while (*a && *b && tolower((unsigned char)*a) == tolower((unsigned char)*b)) {
+            a++;
+            b++;
+        }
+        if (*a == 0 && *b == 0) {
+            snprintf(out, n, "%s/%s", dir, ent->d_name);
+            closedir(d);
+            return 0;
+        }
+    }
+    closedir(d);
+    return -1;
+}
+
+static int find_game_root(const char *cmf_path, char *root, size_t n) {
+    char cur[1024];
+    int depth;
+    snprintf(cur, sizeof cur, "%s", cmf_path);
+    for (depth = 0; depth < 5; depth++) {
+        char *slash = strrchr(cur, '/');
+        char ncape[1280], data[1280];
+        struct stat st1, st2;
+        if (!slash) break;
+        if (slash == cur) {
+            cur[1] = 0;
+        } else {
+            *slash = 0;
+        }
+        if (find_ci(cur, "ncape", ncape, sizeof ncape) == 0 &&
+            find_ci(cur, "data", data, sizeof data) == 0 &&
+            stat(ncape, &st1) == 0 && S_ISDIR(st1.st_mode) &&
+            stat(data, &st2) == 0 && S_ISDIR(st2.st_mode)) {
+            snprintf(root, n, "%s", cur);
+            return 0;
+        }
+        if (slash == cur) break;
+    }
+    return -1;
+}
+
+typedef struct {
+    uint32_t id;
+    char name[32];
+    char model[32];
+} AirDbEntry;
+
+static int load_fairdb(const char *game_root, AirDbEntry **out, int *out_n) {
+    char datadir[1280], path[1400];
+    uint8_t *b;
+    size_t sz = 0;
+    uint32_t cnt, i;
+    AirDbEntry *arr;
+    if (find_ci(game_root, "data", datadir, sizeof datadir) ||
+        find_ci(datadir, "fairdb.dat", path, sizeof path)) {
+        return -1;
+    }
+    b = slurp(path, &sz);
+    if (!b || sz < 20 || memcmp(b, "DBF\0", 4) != 0) {
+        free(b);
+        return -1;
+    }
+    cnt = ru32(b + 16);
+    if (20u + (size_t)cnt * 596u > sz) {
+        free(b);
+        return -1;
+    }
+    arr = calloc(cnt ? cnt : 1, sizeof *arr);
+    if (!arr) {
+        free(b);
+        return -1;
+    }
+    for (i = 0; i < cnt; i++) {
+        const uint8_t *r = b + 20u + (size_t)i * 596u;
+        arr[i].id = ru32(r);
+        memcpy(arr[i].name, r + 4, 31);
+        arr[i].name[31] = 0;
+        memcpy(arr[i].model, r + 140, 31);
+        arr[i].model[31] = 0;
+    }
+    free(b);
+    *out = arr;
+    *out_n = (int)cnt;
+    return 0;
+}
+
+static const AirDbEntry *fairdb_find(const AirDbEntry *db, int n, uint32_t id) {
+    int i;
+    for (i = 0; i < n; i++) {
+        if (db[i].id == id) return &db[i];
+    }
+    return NULL;
+}
+
+static int unpack_chunk(const uint8_t *file, size_t file_sz, uint32_t want_id,
+                        uint8_t **out_buf, size_t *out_sz) {
+    uint32_t cnt, toff, i;
+    if (file_sz < 0x110) return -1;
+    cnt = ru32(file + 0x108);
+    toff = ru32(file + 0x10c);
+    if (toff > file_sz || (size_t)cnt * 32u > file_sz - toff) return -1;
+    for (i = 0; i < cnt; i++) {
+        const uint8_t *e = file + toff + (size_t)i * 32u;
+        uint32_t cid = ru32(e + 0);
+        uint32_t off = ru32(e + 4);
+        uint32_t comp = ru32(e + 8);
+        uint32_t usz = ru32(e + 12);
+        uint32_t csz = ru32(e + 16);
+        uint8_t *buf;
+        if (cid != want_id) continue;
+        if (off > file_sz || csz > file_sz - off) return -1;
+        buf = malloc(usz ? usz : 1);
+        if (!buf) return -1;
+        if (comp) {
+            size_t got = 0;
+            if (dcl_explode(file + off, csz, buf, usz, &got) || got != usz) {
+                free(buf);
+                return -1;
+            }
+        } else {
+            if (csz != usz) {
+                free(buf);
+                return -1;
+            }
+            memcpy(buf, file + off, usz);
+        }
+        *out_buf = buf;
+        *out_sz = usz;
+        return 0;
+    }
+    return -1;
+}
+
+void mission_free(Mission *m) {
+    if (!m) return;
+    free(m->flights);
+    free(m->waypoints);
+    memset(m, 0, sizeof *m);
+}
+
+int mission_load(const char *cmf_path, Mission *out, char *err, size_t err_size) {
+    uint8_t *file = NULL, *smf = NULL, *meta = NULL;
+    size_t file_sz = 0, smf_sz = 0, meta_sz = 0;
+    uint32_t ins_sz, magic;
+    const uint8_t *tail;
+    size_t tail_sz, pos, o;
+    AirDbEntry *db = NULL;
+    int ndb = 0;
+    size_t ac_off = 0;
+    uint32_t n_ac = 0;
+
+    memset(out, 0, sizeof *out);
+    file = slurp(cmf_path, &file_sz);
+    if (!file || file_sz < 0x110) {
+        free(file);
+        set_err(err, err_size, "cannot read .cmf mission file");
+        return -1;
+    }
+    magic = ru32(file);
+    if (magic != 0x10u) {
+        free(file);
+        set_err(err, err_size, "not a .cmf mission container (magic != 0x10)");
+        return -1;
+    }
+    if (unpack_chunk(file, file_sz, 0x0010, &smf, &smf_sz) || smf_sz < 0x38 ||
+        memcmp(smf, "SMF\0", 4) != 0) {
+        free(smf);
+        free(file);
+        set_err(err, err_size, "could not unpack SMF mission chunk 0x0010");
+        return -1;
+    }
+    if (unpack_chunk(file, file_sz, 0x0070, &meta, &meta_sz) == 0 && meta_sz >= 564) {
+        size_t maxl = meta_sz - 560;
+        if (maxl > sizeof out->title - 1) maxl = sizeof out->title - 1;
+        memcpy(out->title, meta + 560, maxl);
+        out->title[maxl] = 0;
+    }
+    free(meta);
+    free(file);
+
+    if (find_game_root(cmf_path, out->game_root, sizeof out->game_root) == 0) {
+        load_fairdb(out->game_root, &db, &ndb);
+    }
+
+    ins_sz = ru32(smf + 0x10);
+    if (0x14u + ins_sz > smf_sz) {
+        free(db);
+        free(smf);
+        set_err(err, err_size, "SMF embedded INS block exceeds chunk size");
+        return -1;
+    }
+    /* Count embedded ground INS records in smf[0x18 .. 0x14 + ins_sz]. */
+    pos = 0x18;
+    while (pos + 4 <= 0x14u + ins_sz) {
+        uint32_t rlen = ru32(smf + pos);
+        if (rlen == 0 || pos + 4 + rlen > 0x14u + ins_sz) break;
+        out->n_ins++;
+        pos += 4 + rlen;
+    }
+
+    tail = smf + 0x14u + ins_sz;
+    tail_sz = smf_sz - (0x14u + ins_sz);
+    if (tail_sz < 0x20) {
+        free(db);
+        free(smf);
+        return 0;
+    }
+    out->min_x = (float)ru32(tail + 0x08) * UNITS_PER_FOOT;
+    out->min_z = (float)ru32(tail + 0x0c) * UNITS_PER_FOOT;
+    out->max_x = (float)ru32(tail + 0x10) * UNITS_PER_FOOT;
+    out->max_z = (float)ru32(tail + 0x14) * UNITS_PER_FOOT;
+
+    /* Locate the aircraft array (u32 n_ac + n_ac * 156B slots). */
+    for (o = 0x80; o + 200 <= tail_sz && o < 0x1800; o++) {
+        uint32_t cand = ru32(tail + o);
+        if (cand >= 1 && cand <= 128 && o + 4u + (size_t)cand * 156u <= tail_sz) {
+            const uint8_t *s0 = tail + o + 4u;
+            uint32_t alt = ru32(s0 + 4), z1 = ru32(s0 + 8), z2 = ru32(s0 + 12);
+            uint32_t spd = ru32(s0 + 16), aid = ru32(s0 + 20);
+            uint32_t side = ru32(s0 + 32), fsz = ru32(s0 + 36), ridx = ru32(s0 + 40);
+            if (alt <= 50000 && z1 == 0 && z2 == 0 && spd <= 1440 && aid < 100 &&
+                side <= 2 && ((fsz >= 1 && fsz <= 8) || fsz == 0xffffffffu) && ridx <= 64) {
+                if (cand == 1) {
+                    ac_off = o;
+                    n_ac = cand;
+                    break;
+                }
+                if (ru32(s0 + 156 + 8) == 0 && ru32(s0 + 156 + 12) == 0 &&
+                    ru32(s0 + 156 + 20) < 100) {
+                    ac_off = o;
+                    n_ac = cand;
+                    break;
+                }
+            }
+        }
+    }
+
+    if (n_ac > 0) {
+        int cap = 0;
+        uint32_t i;
+        size_t after_ac;
+        for (i = 0; i < n_ac; i++) {
+            const uint8_t *s = tail + ac_off + 4u + (size_t)i * 156u;
+            uint32_t fsz = ru32(s + 36);
+            if (fsz != 0xffffffffu && fsz >= 1 && fsz <= 8) {
+                MissionFlight *f;
+                const AirDbEntry *ae;
+                if (out->nflights == cap) {
+                    int next = cap ? cap * 2 : 16;
+                    MissionFlight *g = realloc(out->flights, (size_t)next * sizeof *g);
+                    if (!g) break;
+                    out->flights = g;
+                    cap = next;
+                }
+                f = &out->flights[out->nflights++];
+                memset(f, 0, sizeof *f);
+                f->alt_ft = ru32(s + 4);
+                f->speed_kts = ru32(s + 16);
+                f->fairdb_id = ru32(s + 20);
+                f->side = ru32(s + 32);
+                f->count = fsz;
+                f->route_idx = ru32(s + 40);
+                ae = fairdb_find(db, ndb, f->fairdb_id);
+                if (ae) {
+                    snprintf(f->name, sizeof f->name, "%s", ae->name);
+                    snprintf(f->model, sizeof f->model, "%s", ae->model);
+                } else {
+                    snprintf(f->name, sizeof f->name, "Aircraft %u", f->fairdb_id);
+                }
+            }
+        }
+        after_ac = ac_off + 4u + (size_t)n_ac * 156u;
+        if (after_ac + 4 <= tail_sz) {
+            uint32_t n_plg = ru32(tail + after_ac);
+            if (n_plg <= 256 && after_ac + 4u + (size_t)n_plg * 68u <= tail_sz) {
+                out->nplugins = (int)n_plg;
+                after_ac += 4u + (size_t)n_plg * 68u;
+            }
+        }
+        /* Scan for the 76-byte aircraft waypoint table (u32 n_wp + n_wp * 76B). */
+        for (o = after_ac; o + 80 <= tail_sz; o++) {
+            uint32_t nw = ru32(tail + o);
+            if (nw >= 2 && nw <= 400 && o + 4u + (size_t)nw * 76u <= tail_sz) {
+                int ok = 1;
+                uint32_t w, check = nw < 6 ? nw : 6;
+                for (w = 0; w < check; w++) {
+                    const uint8_t *wp = tail + o + 4u + (size_t)w * 76u;
+                    int32_t x = ri32(wp), y = ri32(wp + 4), z = ri32(wp + 8), spd = ri32(wp + 12);
+                    if (x < 50000 || x > 4900000 || z < 50000 || z > 4900000 ||
+                        y < -50 || y > 60000 || spd < 0 || spd > 1500) {
+                        ok = 0;
+                        break;
+                    }
+                }
+                if (ok) {
+                    out->waypoints = calloc(nw, sizeof *out->waypoints);
+                    if (out->waypoints) {
+                        out->nwaypoints = (int)nw;
+                        for (w = 0; w < nw; w++) {
+                            const uint8_t *wp = tail + o + 4u + (size_t)w * 76u;
+                            out->waypoints[w].x = (float)ri32(wp) * UNITS_PER_FOOT;
+                            out->waypoints[w].y = (float)ri32(wp + 4) * UNITS_PER_FOOT;
+                            out->waypoints[w].z = (float)ri32(wp + 8) * UNITS_PER_FOOT;
+                            out->waypoints[w].speed_kts = (float)ri32(wp + 12);
+                        }
+                    }
+                    break;
+                }
+            }
+        }
+    }
+
+    free(db);
+    free(smf);
+    return 0;
+}

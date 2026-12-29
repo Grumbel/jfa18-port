@@ -58,7 +58,7 @@ struct GlView {
     int pic_w, pic_h;
     int is_picture;
     int is_terrain;
-    float cx, cy, cz, extent;
+    float cx, cy, cz, extent, terrain_span;
 };
 
 static void set_err(char *err, size_t n, const char *msg) {
@@ -116,7 +116,7 @@ static const char *VERT_SRC =
     "        float cam_d = u_extent;\n"
     "        float zeye = cam_d - zc;\n"
     "        float near_p = max(1.0, cam_d * 0.005);\n"
-    "        float far_p = max(near_p * 500.0, cam_d * 10.0);\n"
+    "        float far_p = max(60000.0, cam_d * 10.0);\n"
     "        float aspect = u_view.x / max(1.0, u_view.y);\n"
     "        float f = 1.0 / tan(0.4537856);\n"
     "        v_dist = zeye;\n"
@@ -644,6 +644,7 @@ void gl_set_terrain(GlView *view, const TerrainPatch *t, const WorldScene *world
     view->cy = (miny + maxy) * 0.5f;
     view->cz = 0.f;
     view->extent = half * 2.f;
+    view->terrain_span = half * 2.f;
     glBindBuffer(GL_ARRAY_BUFFER, view->vbo);
     glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)((size_t)cursor * sizeof *verts), verts, GL_STATIC_DRAW);
     free(verts);
@@ -677,6 +678,12 @@ void gl_set_terrain(GlView *view, const TerrainPatch *t, const WorldScene *world
                 view->instances[i].rot[1] = world->instances[i].rot[1];
                 view->instances[i].rot[2] = world->instances[i].rot[2];
             }
+        }
+        if (world->has_focus) {
+            view->cx = world->focus_x;
+            view->cy = world->focus_y;
+            view->cz = world->focus_z;
+            view->extent = world->focus_extent;
         }
     }
 }
@@ -833,7 +840,7 @@ void gl_draw(GlView *view, float yaw, float pitch, float zoom, int which, int wi
         glUniform1f(view->u_scale, 1.f);
         glUniform2f(view->u_view, (float)view->width, (float)view->height);
         glUniform1f(view->u_extent, cam_d);
-        glUniform2f(view->u_fog_range, extent * 0.9f, extent * 2.8f);
+        glUniform2f(view->u_fog_range, view->terrain_span * 0.9f, view->terrain_span * 2.8f);
         if (wire) {
             glPolygonMode(GL_FRONT_AND_BACK, GL_LINE);
             glDisable(GL_DEPTH_TEST);

@@ -348,3 +348,83 @@ int world_load_for_patch(const char *smp_path, TerrainPatch *patch,
     free(fam);
     return 0;
 }
+
+int world_add_mission(WorldScene *scene, const Mission *mission,
+                      const TerrainPatch *patch, const char *smp_path) {
+    char dir[1024], objdir[1280];
+    double cs, cx, cz;
+    float yaw = 0.f;
+    int i;
+    if (!scene || !mission || !patch || patch->size < 2 || mission->nflights <= 0) {
+        return 0;
+    }
+    dirname_of(smp_path, dir, sizeof dir);
+    if (find_ci(dir, "objects", objdir, sizeof objdir)) {
+        return -1;
+    }
+    cs = (double)patch->cell_size;
+    cx = ((double)patch->origin_x + (double)(patch->size - 1) * 0.5) * cs;
+    cz = ((double)patch->origin_y + (double)(patch->size - 1) * 0.5) * cs;
+    if (mission->nwaypoints >= 2) {
+        float dx = mission->waypoints[1].x - mission->waypoints[0].x;
+        float dz = mission->waypoints[1].z - mission->waypoints[0].z;
+        if (dx * dx + dz * dz > 1.f) {
+            yaw = atan2f(dx, dz);
+        }
+    }
+    for (i = 0; i < mission->nflights; i++) {
+        const MissionFlight *f = &mission->flights[i];
+        char stem[32];
+        char *dot;
+        int mi;
+        uint32_t k;
+        float bx, by, bz;
+        if (!f->model[0]) continue;
+        snprintf(stem, sizeof stem, "%s", f->model);
+        dot = strrchr(stem, '.');
+        if (dot) *dot = 0;
+        {
+            FamEntry fe;
+            memset(&fe, 0, sizeof fe);
+            snprintf(fe.model, sizeof fe.model, "%s", stem);
+            mi = find_or_add_model(scene, &fe, objdir);
+        }
+        if (mi < 0 || !scene->models[mi].valid) continue;
+        if (i == 0 && mission->nwaypoints > 0) {
+            bx = (float)((double)mission->waypoints[0].x - cx);
+            by = mission->waypoints[0].y;
+            bz = (float)((double)mission->waypoints[0].z - cz);
+        } else {
+            /* Spread additional flights near the patch center at their real altitude. */
+            float angle = (float)i * 1.1f;
+            float dist = 120.f + (float)(i % 6) * 140.f;
+            bx = cosf(angle) * dist;
+            by = (float)f->alt_ft * 0.17411f;
+            bz = sinf(angle) * dist;
+        }
+        for (k = 0; k < f->count && k < 4; k++) {
+            WorldInstance *g = realloc(scene->instances,
+                                       (size_t)(scene->ninstances + 1) * sizeof *g);
+            WorldInstance *wi;
+            if (!g) return -1;
+            scene->instances = g;
+            wi = &scene->instances[scene->ninstances++];
+            wi->model_idx = mi;
+            /* Loose fingertip/echelon formation so wingmen are clearly visible. */
+            wi->x = bx + (float)k * 32.f;
+            wi->y = by + (float)k * 2.f;
+            wi->z = bz - (float)k * 36.f;
+            wi->rot[0] = 0.f;
+            wi->rot[1] = 0.f;
+            wi->rot[2] = yaw;
+        }
+        if (i == 0) {
+            scene->has_focus = 1;
+            scene->focus_x = bx + 28.f;
+            scene->focus_y = by + 2.f;
+            scene->focus_z = bz - 30.f;
+            scene->focus_extent = 190.f;
+        }
+    }
+    return 0;
+}

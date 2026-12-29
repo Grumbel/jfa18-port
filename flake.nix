@@ -96,7 +96,7 @@
         buildInputs = [ pkgs.sdl3 pkgs.libepoxy ];
         buildPhase = ''
           gcc -O2 -Wall -Wextra -o fa18view \
-            src/view/tdg.c src/view/terrain.c src/view/world.c src/view/image.c src/view/glview.c src/view/main.c \
+            src/view/dcl.c src/view/mission.c src/view/tdg.c src/view/terrain.c src/view/world.c src/view/image.c src/view/glview.c src/view/main.c \
             $(pkg-config --cflags --libs sdl3 epoxy) -lm
         '';
         installPhase = ''
