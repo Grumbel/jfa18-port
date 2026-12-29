@@ -1,0 +1,380 @@
+<!--
+SPDX-FileCopyrightText: 2026 Ingo Ruhnke <grumbel@gmail.com>
+-->
+
+# Game data formats
+
+Complete inventory of the 1718 files in a Jane's F/A-18 1.01F install,
+with header layouts, record sizes, and cross-references verified against
+the installed files and `F18.exe`.
+
+For the `.3DG` 3D mesh format and the viewer, see [assets.md](assets.md).
+
+## World units and coordinates
+
+Every 3D position and distance in terrain, instances, wakes, and `.3DG`
+meshes uses the same left- or right-handed Y-up "F18 unit":
+
+* `0.17411` world units per foot (`NCAPE.SMP+0x0c`), or `5.7435` ft
+  (`1.75062` m) per world unit.
+* One `NCAPE.SMP` terrain cell is `285.61329285393253` world units
+  (`0x5f8700`), which is `500.000 m` (`1640.42 ft`).
+* A full North Cape map is `2880 × 2880` cells = `1440 km × 1440 km`
+  (`822566 × 822566` world units).
+* Rotations in `.3DG` `0x40000` nodes and `NCAPE.INS` instances are `u16`
+  turns of `2π / 65536`.
+
+## Roadmap to a standalone 3D flight renderer
+
+| Layer | Formats | Status |
+| --- | --- | --- |
+| 3D models & textures | `.3DG`, `.PCX`, `.BMP`, `.TGA` | Parsed and drawn by `fa18view` |
+| Terrain mesh & textures | `NCAPE.SMP`, `NCAPE.TIL`, `LANDPAL.PCX` | Layout verified; preview renders cleanly |
+| Moving-map / overview | `.C1U`, `.C2U`, `.C4U`, `.H4U`, `.RDU` | Layout verified; preview renders cleanly |
+| Static world objects | `NCAPE.INS`, `NCAPE.FAM`, `Ncape/PLUGIN/*.PLG` | Record framing verified; model-id mapping pending |
+| Entity databases | `Data/F*DB.DAT` | Header and record sizes verified; field structs pending |
+| Missions & campaigns | `.CMF`, `.MCF`, `.FPF` (`CChunkFile`) | Directory verified; PKWARE DCL unpacker pending |
+| Effects & sub-parts | `.WAK`, `.SPN`, `.TWP`, `.VUE` | Framing verified |
+| Audio & video | `SOUNDZ.RWV`, `.WAV`, `.WVE`, `.SMK` | Catalog verified |
+| UI & archives | `.CMP`, `.FNT`, `.LNG`, `.MTF`, `.MMF`, `.PRF` | Headers verified |
+
+## Extension census
+
+| Extension | Count | Directory | Format |
+| --- | ---: | --- | --- |
+| `.3dg` | 533 | `Ncape/OBJECTS` | 3D meshes ([assets.md](assets.md)) |
+| `.pcx` | 431 | `Ncape`, `Cockpits` | ZSoft PCX images and palettes (index 0 transparent on 8-bit) |
+| `.cmf` | 152 | `Campaign/MISSION`, `Mission`, `Training`, `Data` | `CChunkFile` mission (`0x10`) |
+| `.lng` | 148 | `Lng` | Localized mission strings (`LNG\0`) |
+| `.plg` | 100 | `Ncape/PLUGIN` | Plug-in world-object groups |
+| `.fpf` | 64 | `Resource/PILOTS` | `CChunkFile` pilot profile (`0x20`) |
+| `.cmp` | 37 | `.`, `Wrapper`, `Campaign` | `SKUNKCMP` archive catalog |
+| `.lot` | 26 | `Data`, `Resource` | 920-byte Instant Action presets |
+| `.wve` | 26 | `Movies` | EA `SCHl` movie |
+| `.dat` | 25 | `Data`, `Ncape`, `Mission`, `Training`, `Resource` | Binary `DBF\0`/`WLF\0`/`FNC\0` tables, `OBJINIT.DAT`, or CRLF `VITPIT`/`VFRAME` text |
+| `.mtf` | 24 | `Lng` | Movie subtitle/text file |
+| `.wak` | 24 | `Ncape/OBJECTS` | Ship wake emitter points |
+| `.bmp` | 21 | `Data`, `Resource`, `Wrapper` | Windows bitmap |
+| `.dll` | 18 | `.` | Win32 engine DLLs (`SKUNK*.DLL`, `WRAPPER.DLL`, etc.) |
+| `.txt` | 12 | `Data`, `Resource` | Plain CRLF text catalogs (`VEH.TXT`, `WEP.TXT`, etc.) |
+| `.flt` | 12 | `Ncape/OBJECTS` | MultiGen OpenFlight (`db`) source models |
+| `.spn` | 10 | `Ncape/OBJECTS` | Sub-part/gear `.3dg` spawn list |
+| `.mcf` | 5 | `Campaign` | `CChunkFile` campaign (`0x40`) |
+| `.fnt` | 4 | `Cockpits` | `BBF2` bitmap font |
+| `.twp` | 4 | `Ncape/OBJECTS` | 16-byte carrier deck/tower ID list |
+| `.zip` | 3 | `Joystick` | Joystick profiles |
+| `.rsc` | 3 | `Resource` | 39,484-byte squadron/pilot resource table |
+| `.ini` | 2 | `.` | Keyboard bindings (`F18KEYS.INI`, `F18KEYSG.INI`) |
+| `.ifr` | 2 | `Data`, `Resource` | `ifpr` DirectInput force-feedback presets |
+| `.old`, `.bak` | 3 | `Data`, `Ncape/OBJECTS` | Backup copies |
+| `.vue` | 2 | `Ncape/OBJECTS` | Camera/view metadata |
+| `.smk` | 2 | `Sound` | Smacker video/audio |
+| `.wav` | 2 | `Sound` | RIFF WAVE audio |
+| `.mmf` | 2 | `Resource` | `SMF\0` mission builder file |
+| `.exe` | 1 | `.` | `F18.exe` 1.01F (no-CD) |
+| `.c1u`, `.c2u`, `.c4u` | 3 | `Ncape` | Moving-map RGB565 tile pyramids |
+| `.h4u` | 1 | `Ncape` | Coarse tiled height + flag grid |
+| `.rdu` | 1 | `Ncape` | Road/highway network overlay mask |
+| `.smp` | 1 | `Ncape` | Primary 3D terrain height & tile grid |
+| `.til` | 1 | `Ncape` | Terrain tile texture atlas (256 px wide) |
+| `.fam` | 1 | `Ncape` | Object family/model index |
+| `.ins` | 1 | `Ncape` | Static world-object instances |
+| `.wbd` | 1 | `Ncape` | World builder metadata (`0xbeef0005`) |
+| `.tga` | 1 | `Ncape/OBJECTS` | Uncompressed TGA image (`SPUFF.TGA`) |
+| `.rwv` | 1 | `Sound` | `SOUNDZ.RWV` raw PCM catalog |
+| `.log`, `.mlf` | 2 | `Resource` | Runtime log and mission log |
+| `.prf` | 1 | `Resource` | `BPF\0` map display preferences |
+| `.cuf`, `.cgf`, `.mds`, `.mdf`, `.st1` | 5 | `Resource` | Active mission runtime state files |
+
+## Terrain (`Ncape/NCAPE.*`)
+
+All integers are little-endian. Compressed variants swap the last letter
+to `z` (`.c1z`, `.c2z`, `.c4z`, `.h4z`, `.rdz`); `F18.exe` at `0x5e3070`
+tries the `z` extension first and falls back to `u`.
+
+### Primary height & tile grid (`NCAPE.SMP`, 66,355,300 B)
+
+Loaded by `0x5cffc0` / `0x5cfe00` and sampled by `0x5d00b0`.
+
+Header (40 bytes, `0x00..0x27`), read into `0x1152288`:
+
+| Offset | Type | Meaning |
+| --- | --- | --- |
+| `0x00` | `u32` | Magic `0xbeefcafe` |
+| `0x04` | `u32` | `0` |
+| `0x08` | `f32` | Cell size in world units (`285.61328`) |
+| `0x0c` | `f32` | World units per foot (`0.17411`) |
+| `0x10` | `u32` | Grid width in cells (`2880`), copied to `0x61bfa4` |
+| `0x14` | `u32` | Grid height in cells (`2880`) |
+| `0x18` | `u32` | Block count X (`960 = 2880 / 3`), copied to `0x61bfa8` |
+| `0x1c` | `u32` | Block count Y (`960 = 2880 / 3`) |
+| `0x20` | `u32` | Table start offset (`40 = 0x28`) |
+| `0x24` | `u32` | Cell data start offset (`100 = 0x64`) |
+
+Bytes `0x28..0x63` (60 bytes) are read into `0x1152f10` (15 `u32` entries:
+palette indices in byte 0, flags `0x80000000` / `0x40000000` in byte 3).
+
+Data starts at `0x64` (`66,355,200` bytes = `960 × 960` blocks × `9` cells
+× `8` bytes). Cells are stored in **3×3 blocks**, row-major over blocks
+and row-major within each 3×3 block:
+
+```
+offset(r, c) = 0x64 + (((r / 3) * 960 + (c / 3)) * 9 + (r % 3) * 3 + (c % 3)) * 8
+```
+
+Each 8-byte cell:
+
+| Offset | Type | Meaning |
+| --- | --- | --- |
+| `+0x00` | `u8` | Surface/orientation flags (low bits `0..2`, high nibble e.g. `0x20` water, `0x50` land, `0xa0` coast/slope) |
+| `+0x01` | `u8` | Shade / lighting / attribute byte (`0xae..0xff`, mostly `0xe0` over flat ocean) |
+| `+0x02` | `i16` | Elevation in terrain units (`0` at sea level, max ~`1069`) |
+| `+0x04` | `u16` | Tile index into `NCAPE.TIL` (`0..1023`, 904 max used in North Cape) |
+| `+0x06` | `u16` | Local maximum elevation (`>= +0x02` everywhere, max ~`1079`, used for culling/bounds) |
+
+The normal computation in `0x5d02b4` forms
+`(h[c] - h[c+1], 285.61328f, h[r] - h[r+1])`.
+
+### Terrain tile atlas (`NCAPE.TIL`, 1,349,088 B)
+
+Read in full (`0x1495e0` bytes) by `0x5c805a`. Pixels are 8-bit indices
+into `Ncape/LANDPAL.PCX`.
+
+* `0x0000..0x15df` (5,600 bytes): skipped by the main loader at `0x5c80a6`;
+  holds reduced-resolution mip/lookup data (including 4×4 patterns from
+  `0x1200..0x15df`).
+* `0x15e0..0x1495df` (1,343,488 bytes = `5248 × 256`): 256-pixel-wide
+  8-bit texture atlas.
+  * Indices `0..0x41f` (1,056 tiles): `32 × 32` tiles in 8 columns × 132 rows.
+    `off = 0x15e0 + ((i & ~7) * 32 + (i & 7)) * 32`, row stride `256`.
+  * Indices `0x420..0x45f` (64 tiles): `64 × 64` tiles in 4 columns × 16 rows.
+    `off = 0x15e0 + (((i & ~3) - 0x318) * 64 + (i & 3)) * 64`, row stride `256`.
+
+### Moving-map & coarse grids (`.C1U`, `.C2U`, `.C4U`, `.H4U`, `.RDU`)
+
+All five files are **headerless** grids of **`86 × 86` `u16` blocks**
+(`85 × 85` payload pixels plus a 1-pixel border, matching the constant
+`0x5fc5d0 = 1 / (85 × 285.61329285393253)`):
+
+| File | Grid | Block size | Bytes | Pixel meaning |
+| --- | --- | --- | ---: | --- |
+| `NCAPE.C1U` | `34 × 34` | `86 × 86` | 17,099,552 | RGB565 moving-map color (1 px = 1 cell) |
+| `NCAPE.C2U` | `17 × 17` | `86 × 86` | 4,274,888 | RGB565 moving-map color (1 px = 2 cells) |
+| `NCAPE.C4U` | `9 × 9` | `86 × 86` | 1,198,152 | RGB565 moving-map color (1 px = 4 cells) |
+| `NCAPE.H4U` | `9 × 9` | `86 × 86` | 1,198,152 | Low 11 bits elevation (`0..2047`), top 2 bits flags (`0xc000`) |
+| `NCAPE.RDU` | `34 × 34` | `86 × 86` | 17,099,552 | Road/highway network bitmask (1 px = 1 cell) |
+
+In `C4U` (`2880/4 = 720`), block column 8 has 40 valid pixels and 46 zero
+padding pixels. In `C2U` (`2880/2 = 1440`), block column 16 has 80 valid
+pixels and 6 zero padding pixels.
+
+### Terrain palettes (`Ncape/*.PCX`)
+
+8-bit PCX files storing color lookup tables and sky gradients:
+`LANDPAL.PCX`, `FIREPAL.PCX`, `SKYPAL.PCX`, `OVERCAST.PCX`, `STORMY.PCX`.
+
+### World builder metadata (`NCAPE.WBD`, 5,399 B)
+
+Header: `u32 magic = 0xbeef0005`, `u32 0`, `u32 width = 130`,
+`u32 height = 97`. Remaining bytes store source build paths and editor
+flags (not needed at runtime).
+
+## World objects (`NCAPE.INS`, `NCAPE.FAM`, `Ncape/PLUGIN/*.PLG`)
+
+### Instances (`NCAPE.INS`, 372,258 B)
+
+A stream of length-prefixed records terminated by `u32 0`:
+`u32 payload_len`, followed by `payload_len` bytes. North Cape contains
+4,235 records (`3952` × 82 B, `281` × 110 B, `2` × 170 B), ending at
+offset `372,254`.
+
+Common fields of an 82-byte payload:
+
+| Offset | Type | Meaning |
+| --- | --- | --- |
+| `0x00` | `u32` | `0` |
+| `0x04` | `u32` | `0` |
+| `0x08` | `u32` | Instance ID (even sequence `2, 4, 6, ...`) |
+| `0x0c` | `u32` | Sub-count / flag (`0` or `1`) |
+| `0x10` | `u32` | Kind/flags (`0x1000` group, `0x12` concrete object, `0x1800` extended 110 B) |
+| `0x14` | `f64 × 3` | World position `(x, y, z)` in F18 units |
+| `0x2c` | `u16 × 3` | Orientation angles (`2π / 65536` turns) |
+| `0x32` | `u16 × 4` | Tile/cell coordinates and model/family index |
+| `0x3a` | `u32 × 6` | Links / next IDs and flags |
+
+### Families (`NCAPE.FAM`, 66,988 B)
+
+256-byte fixed group blocks starting with a 15-byte NUL-padded group name
+(`"First Group"`, `"Bridges"`, ...), a 1-byte entry count, and 48-byte
+slots holding NUL-terminated `.3dg` filenames (`BL01B.3dg`,
+`BUBRMD1B.3dg`, ...). Trailing records store base/destroyed pairs
+(`FUEL2B` / `BUFUEL2B`).
+
+### Plug-ins (`Ncape/PLUGIN/*.PLG`, 100 files)
+
+Pre-built object clusters (SAM sites, AAA batteries, bases). A 40-byte
+header (`u32[2] = 0`, `f64`, `f64`, `u32 = 1`, `u32 = 1`, `u32 = 2`,
+`u32 object_count`) followed by embedded length-prefixed instance records
+in the same format as `NCAPE.INS` (`0x6e = 110` bytes, etc.).
+
+## Chunked containers (`CChunkFile`: `.CMF`, `.MCF`, `.FPF`)
+
+Missions (`.CMF`), campaigns (`.MCF`), and pilot files (`.FPF`) share a
+single container format managed by `SKUNKCMP.DLL`'s `CChunkFile`:
+
+Header (`0x110` = 272 bytes):
+
+| Offset | Type | Meaning |
+| --- | --- | --- |
+| `0x00` | `u32` | Format ID: `0x10` = `.CMF` mission, `0x20` = `.FPF` pilot, `0x40` = `.MCF` campaign |
+| `0x04` | `u32` | Version (`1` for `.CMF`/`.MCF`, `0` for `.FPF`) |
+| `0x08` | `u8[256]` | Fixed header data / thumbnail |
+| `0x108` | `u32` | Chunk count |
+| `0x10c` | `u32` | Offset to trailing directory table |
+
+Chunk payloads start at `0x110`. The directory at `table_offset` holds
+`chunk_count` × 32-byte records:
+
+| Offset | Type | Meaning |
+| --- | --- | --- |
+| `0x00` | `u32` | Chunk ID |
+| `0x04` | `u32` | Data offset from start of file |
+| `0x08` | `u32` | `1` if PKWARE DCL implode compressed, `0` if raw |
+| `0x0c` | `u32` | Uncompressed size |
+| `0x10` | `u32` | Stored size |
+| `0x14` | `u32` | Flags |
+| `0x18` | `u32 × 2` | Reserved (`0`) |
+
+Known `.CMF` chunk IDs:
+
+* `0x0010`: core mission state (entities, waypoints, weather, time)
+* `0x0050`: mission summary/strings
+* `0x0060`: 10,924-byte fixed block
+* `0x0070`: mission metadata/text
+* `0x0102`: 276,534-byte briefing map BMP (optional)
+* `0x0118`: 132-byte mission config (matches `Resource/F18Mission.cgf`)
+* `0x0120`: 276,534-byte target image BMP (optional)
+
+Known `.MCF` chunk IDs:
+
+* `0x0122`: 91,232-byte campaign map/image
+* `0x0124`: 91,232-byte campaign overlay/image
+* `0x0126`: campaign node/phase graph
+
+Known `.FPF` chunk IDs: `0x0000`, `0x0005`, `0x0011`, `0x0012`.
+
+## Archives (`SKUNKCMP` `.CMP` and `Sound/SOUNDZ.RWV`)
+
+### `.CMP` catalogs (37 files)
+
+Used by `CREDITS.CMP`, `Wrapper/*.CMP`, and `Campaign/*.CMP`.
+
+* `0x00`: `u32 count`
+* `0x04`: 16 zero bytes
+* `0x14`: `count` × 92-byte (`0x5c`) directory records:
+  * `+0x00`: `char name[64]` (NUL-terminated)
+  * `+0x40`: `u32 uncompressed_size`
+  * `+0x44`: `u32 compressed_size`
+  * `+0x48`: `u32 data_offset`
+  * `+0x4c`: `u32 crc_or_hash`
+  * `+0x50`: `u32 index`
+  * `+0x54`: `u32 0`
+  * `+0x58`: `u32 flags` (`1` = PKWARE DCL implode compressed)
+
+Verified on `CREDITS.CMP` (9 entries): entry 0 starts at `4 + 16 + 9 × 92 = 848`
+and entry 8 ends at `1,883,342`, the exact file size. Payloads start with
+`0x01 0x06` (PKWARE Data Compression Library 1.11 binary implode, 4 KB
+dictionary).
+
+### `Sound/SOUNDZ.RWV` (181,242,399 B)
+
+Signed raw PCM catalog (`SKUNKSND.DLL`).
+
+* `0x00`: `u32 magic = 0xcffccffc`
+* `0x04`: `u32 version = 0x3d01`
+* `0x08`: `u32 0x4400`
+* `0x0c`: `u16 count1 = 3808`, `u16 count2 = 3808` (actual `.wav` table
+  contains **15,633** consecutive 84-byte entries starting at `0x10`)
+
+Each 84-byte (`0x54`) entry:
+
+* `+0x00`: `char name[32]` (NUL-terminated, padded with `0xff` or `0x00`)
+* `+0x20`: `u32 × 5` (index, link/next, flags)
+* `+0x34`: `u32 data_offset` (first payload at `1,462,288`)
+* `+0x38`: `u32 data_size`
+* `+0x3c`: `u32 × 2` (checksum/timestamp, flags)
+* `+0x44`: `WAVEFORMATEX` (tag `1` PCM, `1` channel, `11025` Hz, `8`-bit)
+
+Sample data is headerless unsigned 8-bit PCM (`0x80` = silence).
+
+## Binary database tables (`Data/*.DAT`)
+
+NOT dBase III. All `DBF\0`, `WLF\0`, and `FNC\0` files share a 20-byte
+header: `char magic[4]`, `u32 date_mmddyy` (`71697` = 07/16/97,
+`101097` = 10/10/97, `102897` = 10/28/97), `u32 major = 1`, `u32 minor = 0`,
+`u32 count`, followed by `count` fixed-size C structs:
+
+| File | Magic | Count | Record bytes | First record / key strings |
+| --- | --- | ---: | ---: | --- |
+| `FAIRDB.DAT` | `DBF\0` | 88 | 596 | `F-15E (USAF)`, model `f15e.3dg` @+140, `f15e` @+172, shadow `f15shh` @+204, code `F15` @+576 |
+| `FSHIPDB.DAT` | `DBF\0` | 22 | 972 | `CVN-76 USS Reagan`, model `nitb5` @+96 / @+128 |
+| `FVEHIDB.DAT` | `DBF\0` | 62 | 260 | `M1A2 MBT`, model `m1a1us` @+88, wreck `bum1a1b` @+120 |
+| `FRADDB.DAT` | `DBF\0` | 73 | 140 | `NONE` (radar specs) |
+| `FWEAPDB.DAT` | `DBF\0` | 200 | 300 | `NONE`, model `waim7b` @+120 |
+| `FLOADDB.DAT` | `DBF\0` | 42 | 3440 | Weapon loadouts (standard) |
+| `FNLOADDB.DAT` | `DBF\0` | 46 | 18640 | Weapon loadouts (1.01F patched) |
+| `NCAPELAB.DAT` | `WLF\0` | 53 | 376 | World labels (`Arctic Sea`, ...) |
+| `WLDLAB.DAT` | `WLF\0` | 1 | 376 | World label (`Mike International`) |
+| `FENCE.DAT` | `FNC\0` | 4 | 804 | Airspace/no-fly fence polygons |
+| `FENCE2.DAT` | `FNC\0` | 5 | 804 | Airspace/no-fly fence polygons |
+
+## Object sidecars (`Ncape/OBJECTS/`)
+
+* **`.WAK`** (24 files, 252 B): ship wake emitters. `u32 count` (`4` on
+  `CARGO.WAK`, `6` on `KUZ06.WAK`) followed by float emitter coordinates
+  and parameters (248 bytes).
+* **`.SPN`** (10 files): sub-part `.3dg` spawn list (landing gear, flaps,
+  etc.). Repeated `(u32 len, char name[len])`, e.g. `F18ED.SPN` lists
+  `F18efgr4.3dg` and `F18egr03.3dg`.
+* **`.TWP`** (4 files, 16 B): four `u32` IDs for carrier deck/tower
+  points (`NITB5.TWP`: `0x58e..0x591`).
+* **`.FLT`** (12 files): standard MultiGen OpenFlight (`db`) files
+  (source models left in the tree; runtime loads `.3DG`).
+* **`.VUE`** (2 files): legacy F-15 view/camera metadata (`F15CB.VUE`,
+  `F15EB.VUE`).
+* **`OBJINIT.DAT`** (69 B): default object initialization flags/float.
+
+## UI, text, preferences, and media
+
+* **`Cockpits/*.FNT`** (4 files): `BBF2` bitmap fonts (`u32 "BBF2"`,
+  8 zero bytes, 48-byte description such as `"Quick Start - Main Menu"`,
+  followed by glyph metrics and pixel data).
+* **`Lng/*.LNG`** (148 files): `LNG\0` header (`u32 "LNG\0"`,
+  `u32 version`, `u32 major = 1`, `u32 minor = 0`, 64-byte mission name
+  e.g. `1a01ae.cmf`), followed by localized briefing/radio strings.
+* **`Lng/*.MTF`** (24 files): movie text/subtitle files.
+* **`Data/*.IFR`**, **`Resource/*.IFR`** (2 files): `ifpr` DirectInput /
+  Immersion Force Feedback effect presets (GUID-keyed periodic/buffet
+  effects).
+* **`Data/*.LOT`**, **`Resource/*.LOT`** (26 files, 920 B): Instant
+  Action loadout/mission presets.
+* **`Data/VEH.TXT`**, **`Data/WEP.TXT`**: CRLF text catalogs listing
+  display name, encyclopedia `.txt` filename, and `.3dg` model name.
+* **`Data/VFRAME*.DAT`**, **`Data/VITPIT*.DAT`**: CRLF text describing
+  virtual cockpit MFD (`MPD 0: UL (x,y,z)...`) quad coordinates.
+* **`Resource/builder.mmf`** (2 files): `SMF\0` mission builder file
+  (`u32 0x2194`, `u32 2`, `u32 1`, embedding `0x6e = 110`-byte instance
+  records with `f64 x, y, z`).
+* **`Resource/map.prf`** (824 B): `BPF\0` map preferences (`u32 0x16631`,
+  `u32 1`, `u32 0`, followed by byte toggle flags).
+* **`Resource/TEMPLATE.RSC`** (3 files, 39,484 B): squadron/pilot
+  resource template.
+* **`Resource/F18Mission.{cuf,cgf}`**, **`mission.{mds,mdf,st1}`**:
+  active mission state passed between the wrapper and `F18.exe` (`.mds`
+  and `.mdf` are plain text success/failure messages; `.cgf` is the 132-byte
+  chunk `0x0118`).
+* **`Movies/*.WVE`** (26 files): EA `SCHl` video (readable by FFmpeg).
+* **`Sound/*.SMK`** (2 files): Smacker video/audio.
+* **`Sound/*.WAV`** (2 files): standard RIFF WAVE.
+* **`F18KEYS.INI`**, **`F18KEYSG.INI`**: keyboard maps (see
+  [keyboard.md](keyboard.md)).

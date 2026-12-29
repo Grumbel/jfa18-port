@@ -12,6 +12,8 @@ Strike Eagle II are other engines. OpenFA is not used here.
 The mesh layout below is the one walked by `F18.exe` 1.01F, checked
 against all 533 `.3DG` files in `Ncape/OBJECTS`. `fa18view` draws the
 parts that are known. The window is SDL3 with an OpenGL 3.3 core context.
+For all other data formats in the install (terrain, instances, missions,
+databases, archives, audio), see [formats.md](formats.md).
 
 ```sh
 nix build .#fa18view
@@ -112,8 +114,8 @@ recurse."
 
 | Type | Payload |
 | --- | --- |
-| `0x100` | 8 bytes. The u16 at `+4` is one vertex (`0x5aec70`). A hardpoint or a light, not a polygon. Nested u16 at `+2`. |
-| `0x200` | `0x10`, or `0x14` when the stored flags word is not 0. Nested u16 at `+2`. `0x5ae1d0` fetches the vertices at `+8` and `+0xc`, then submits two computed positions. Those positions are not the two file vertices, so the viewer does not draw a line between them. |
+| `0x100` | 8 bytes. Point light / beacon (`0x5aec70`). Flag byte `+0`, color/group byte `+1`, nested u16 at `+2`, u16 vertex at `+4`. |
+| `0x200` | `0x10`, or `0x14` when the stored flags word is not 0. Line segment / mast / wire (`0x5ae1d0`). Nested u16 at `+2`. Vertices at `+8` and `+0x0c` (with `+0x0a` as a paired vertex on poles such as `SRAD02B.3DG`). |
 | `0x300` | Face. The byte at `+12` is the corner count. u16 indices start at `+14`. The stored run rounds the count up to an odd number. A u16 with bit 15 set ends the list early. When the count is even, the padding u16 is `0xbeaf`. The exe tests the sign bit. It does not compare that constant. Flag bit `0x01` skips lighting. Otherwise the u16 at `+0x0a` is one section-D index for the whole face (`0x5abb4c`), so the shade is flat. The u16 at `+8` indexes the section-C plane for `0x5b1f00`. A zero return skips the face. |
 | `0x301` | Untextured face. The byte at `+0x0a` is the corner count. Payload is `0x0c + count * 4`. Each corner is a u16 vertex and a u16 section-D index. The draw loop passes that index to `0x5b1bc0` once per corner, unless flag bit `0x01` is set. These files never set that bit, so the shade follows the corners. The u16 at `+8` is the plane index for `0x5b1f00`, and a zero return skips the face. Nested u16 at `+2`. |
 | `0x400` | Same size as `0x301`. It does not occur in these files, and the dispatcher has no arm for it. |
@@ -122,7 +124,8 @@ recurse."
 | `0x8000` | Textured face. The byte at `+0x13` is the corner count and the byte at `+0x12` selects the texture. Payload is `2 * (count * 5 + 0x0a + (count & 1))`. Corners start at `+0x14`, ten bytes each: a u16 vertex, then float u and float v. Those floats are added to a base that is 0 except in the atlas case (flag bit `0x04`). Flag bit `0x01` skips lighting. Otherwise the u16 at `+0x0e` is one section-D index for the whole face (`0x5ac9ac`). The u16 at `+0x0c` is the plane index for `0x5b1f00`. A zero return skips the face. Nested u16 at `+2`. |
 | `0x8001` | Textured face. The byte at `+0x13` is the corner count (it is the top byte of the dword at `+0x10`). Payload is `0x14 + count * 12`. Each corner is a u16 vertex, a u16 section-D index, then float u and float v. Both emit loops in `0x5ace00` pass that index to `0x5b1bc0`, so the shade follows the corners. The byte at `+0x12` selects the texture record. The u16 at `+0x0c` is the plane index for `0x5b1f00`, and a zero return skips the face. |
 | `0x10000` | 8 bytes. Order node. Middle child at `+0`, section-C plane at `+2`, side children at `+4` and `+6`. |
-| `0x20000`, `0x50000` | `0x0c`. Nested u16 at `+0`. |
+| `0x20000` | `0x0c`. Nested u16 at `+0`. |
+| `0x50000` | `0x0c`. LOD selector (`0x5afc90`). Nested u16 at `+0`, `i16` detail level at `+2` (tested against `ds:0xc3d992`), float `min_dist` at `+4`, float `max_dist` at `+8`. If `max_dist == 0` or distance `<= max_dist`, the handler walks the child and returns 0, stopping sibling LODs. Present in 512 of the 533 files (1738 nodes). Distances use the world unit (`0.17411` units/ft, e.g. `87.1` = 500 ft, `174.1` = 1000 ft, `3482.2` = 20000 ft). |
 | `0x30000`, `0x80000` | `0x1c`. Nested u16 at `+0`. |
 | `0x40000` | `0x38`. Rest placement of the nested mesh at the u16 at `+0`. The u16 at `+2` is a pivot vertex. Words at `+8`, `+0x0c` and `+0x10` are rest angles in turns of 2π/65536 (the double at `0x5f84c0`). Nine floats at `+0x14` are a 3×3. The rest matrix is that 3×3 times the Euler matrix of the three base angles (`0x5c6d00`, then `0x5c7100`). A descendant vertex becomes `pivot + M * v`. The words beside the bases are the animated limits and are not applied. |
 | `0x60000` | 2 bytes. Nested u16 at `+0`. |
@@ -133,6 +136,12 @@ recurse."
 
 `0x400`, `0x60000`, `0xd0000` and `0xe0000` have sizes in the loader and do
 not occur in these 533 files. Every other type in the table does.
+
+The handler table at `0x619f30` (indexed by `(type >> 16) & 0xf`) maps
+`0x0`→`0x5af220`, `0x2`→`0x5af2e0`, `0x3`→`0x5af460`, `0x4`→`0x5af920`,
+`0x5`→`0x5afc90`, `0x6`→`0x5afcf0`, `0x7`→`0x5afd20`, `0x8`→`0x5afda0`,
+`0xd`→`0x5afe70`, `0xe`→`0x5aff30`, `0xf`→`0x5aff50`, and `0x1`/`0x9..0xc`
+→`0x5e84c0`. (`0x10000` is handled inline by `0x5b0020`.)
 
 ### Drawing order
 
@@ -252,23 +261,32 @@ fits them in the window. On an 8-bit PCX, palette index 0 is transparent.
 That is the background around a wheel, a crater, and an insignia. The
 stored color of that index is not always black.
 
+### Resolved items
+
+The 21 files with vertices and no polygon chunks all start with `0x50000`
+LOD nodes containing only `0x100` (lights) and `0x200` (lines):
+
+* 12 `LTGR*B.3DG` files are runway/airport light groups (`0x100` only).
+* 9 tower/mast/pylon files (`BURTOW2B`, `BURTOWRB`, `BUSRAD1B`, `BUVOLTB`,
+  `RTOWER2B`, `RTOWERB`, `SRAD01B`, `SRAD02B`, `VOLTB`) are wire/antenna
+  structures built from `0x200` segments plus beacon lights (`0x100`).
+
+The per-vertex byte multiplier at `0x10bf6f8` is updated by `0x5aa310`:
+the input float is clamped to `[0.0, 1.0]` (`0x5f8520..0x5f854c`) and
+multiplied by `0.00390625` (`1/256`, `0x5fa60c`).
+
 ### Still unknown
 
-21 files still have vertices and no polygon after the rules above.
-`SRAD02B.3DG` is one of them: five vertices, a section D strip, and no
-polygon.
-
 The plane-test point is the vec3 at draw-context `+0xb0`. It is written
-with the 3×3 at `+0xb0` through `+0xd0`. The routine's entry was not
-found, so that vector has no named source.
+with the transposed 3×3 basis at `+0xb0` through `+0xd0` by `0x589848`.
+The routine's entry was not found, so that vector has no named source.
 
 Also left out of the viewer on purpose:
 
 * Section A on `0x301` and `0x8000`. The table is expanded, and `0xf00`
   uses it. Those two chunks can copy a vector into the emit record as
   well. The viewer does not.
-* The scale of the per-vertex byte. The draw path adds `byte * float` to
-  an emit float. The constant at `0x10bf6f8` was not read back.
+* The per-vertex byte bias (`byte * (clamped / 256)`).
 * The light callbacks themselves. `0x5b1bc0` only supplies the stored
   normal. The callback list is filled at runtime and writes the lit
   color. The viewer uses a Lambert shade of that normal, from both sides.
@@ -297,38 +315,15 @@ Also left out of the viewer on purpose:
 * 266 vertices of `F18ED.3DG` and 56 of `AEND01B.3DG` belong to no drawn
   polygon. They are not fanned into faces.
 
-## Other files, identified only
+## Other files
 
-The viewer does not parse these. The identifications are the magic and the
-symbol names, not field layouts.
-
-* `.CMP` is the SKUNKCMP catalog. `SKUNKCMP.DLL` still exports `CCat`,
-  `CChunkFile`, `FILEHDR`, `CHUNKREC`, and PKWARE implode (Data Compression
-  Library for Win32 1.11). `CREDITS.CMP` starts with a count of 9, padding,
-  then `credits.bmp` in a fixed name field. The `CHUNKREC` fields were not
-  checked against a file.
-* `Ncape/NCAPE.FAM` is the family index (`ExpLoadFamilyFile`,
-  `LoadFamilyFile`). It is the ASCII words "First Group" and then names
-  such as `BL01B.3dg`. `.PLG` under `Ncape/PLUGIN` is a plug-in
-  (`LoadPlugInHeader`). The records are unread.
-* Terrain files are `NCAPE.C1U`, `C2U`, `C4U`, `NCAPE.SMP`, `TIL`, `H4U`,
-  `RDU`, `INS`, and `WBD`. `C1U` and `C2U` repeat `47 21`. `C4U` repeats
-  `28 3a`. `NCAPE.SMP` starts with `fe ca ef be` (`0xbeefcafe`). The height
-  calls in the exe (`GetWorldHeight`, `GetLandHeightFromDisk`,
-  `CloseTerrain`) were not tied to these bytes.
-* `.CMF` missions and `GRAND.MCF`. The exe rejects an "Old Mission format".
-  `CChkPilotMission` and `CChunkFile` may own the current one. No mission
-  file was checked field by field. `GRAND.MCF` starts with `40 00 00 00`.
-* `Data/FAIRDB.DAT` is dBase III and names the F-15E. `FSHIPDB`, `FVEHIDB`,
-  `FRADDB`, `FWEAPDB`, and `FNLOADDB` stop there. `Data/*.IFR` starts with
-  `ifpr`.
-* `.WVE` movies are EA `SCHl`, which FFmpeg's EA demuxer reads. `.SMK` is
-  Smacker.
-* `Sound/SOUNDZ.RWV` starts `fc cf fc cf` and then an index of `.wav`
-  names. `SKUNKSND.DLL` treats it as a signed catalog (`InitiateSignature`,
-  `ValidateSignature`). The check itself was not reproduced.
-* `Lng/*.LNG` starts with `LNG`. `Cockpits/*.FNT` starts with `BBF2`.
-  `Resource/builder.mmf` starts with `SMF`. `map.prf` starts with `BPF`.
+All other formats in the install (terrain `.SMP`/`.TIL`/`.C1U`/`.C2U`/`.C4U`/`.H4U`/`.RDU`,
+instances `.INS`, families `.FAM`, plug-ins `.PLG`, containers `.CMF`/`.MCF`/`.FPF`,
+archives `.CMP`/`.RWV`, binary `DBF\0`/`WLF\0`/`FNC\0` tables in `Data/*.DAT`,
+sidecars `.WAK`/`.SPN`/`.TWP`/`.FLT`/`.VUE`, fonts `.FNT`, localization `.LNG`/`.MTF`,
+movies `.WVE`/`.SMK`, and runtime state) are documented in [formats.md](formats.md).
+Note that `Data/FAIRDB.DAT` and the other `F*DB.DAT` files are **not** dBase III;
+they use a 20-byte `DBF\0` header followed by fixed-size binary C structs.
 
 ## Viewer
 
