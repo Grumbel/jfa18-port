@@ -162,6 +162,26 @@ static const FamEntry *fam_lookup(const FamEntry *fam, int nfam, uint32_t id) {
     return NULL;
 }
 
+static int load_objpal(const char *objdir, uint8_t pal[768]) {
+    char ppath[1280];
+    FILE *f;
+    long sz;
+    uint8_t marker;
+    if (find_ci(objdir, "objpal.pcx", ppath, sizeof ppath)) {
+        return -1;
+    }
+    f = fopen(ppath, "rb");
+    if (!f) return -1;
+    if (fseek(f, 0, SEEK_END) || (sz = ftell(f)) < 769 ||
+        fseek(f, sz - 769, SEEK_SET) || fread(&marker, 1, 1, f) != 1 ||
+        marker != 12 || fread(pal, 1, 768, f) != 768) {
+        fclose(f);
+        return -1;
+    }
+    fclose(f);
+    return 0;
+}
+
 static int find_or_add_model(WorldScene *s, const FamEntry *fe, const char *objdir) {
     const char *name = fe->model;
     int i, t;
@@ -192,6 +212,10 @@ static int find_or_add_model(WorldScene *s, const FamEntry *fe, const char *objd
     }
     if (tdg_load(bytes, sz, &s->models[i].mesh, err, sizeof err) == 0 &&
         s->models[i].mesh.nfaces > 0) {
+        uint8_t objpal[768];
+        if (load_objpal(objdir, objpal) == 0) {
+            tdg_apply_palette(&s->models[i].mesh, objpal);
+        }
         if (s->models[i].mesh.ntex > 0) {
             s->models[i].textures = calloc(s->models[i].mesh.ntex, sizeof(Image));
             if (s->models[i].textures) {

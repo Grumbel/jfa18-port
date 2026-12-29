@@ -151,6 +151,34 @@ static int same_name(const char *a, const char *b) {
     return *a == 0 && *b == 0;
 }
 
+static void load_objpal_for(const char *mesh_path, TdgMesh *mesh) {
+    char dir[1024];
+    char **files = NULL;
+    int nfiles, i;
+    dirname_of(mesh_path, dir, sizeof dir);
+    nfiles = collect(dir, &files, 1);
+    for (i = 0; i < nfiles; i++) {
+        const char *base = strrchr(files[i], '/');
+        base = base ? base + 1 : files[i];
+        if (same_name(base, "objpal.pcx")) {
+            FILE *f = fopen(files[i], "rb");
+            long sz;
+            uint8_t marker, pal[768];
+            if (f) {
+                if (!fseek(f, 0, SEEK_END) && (sz = ftell(f)) >= 769 &&
+                    !fseek(f, sz - 769, SEEK_SET) && fread(&marker, 1, 1, f) == 1 &&
+                    marker == 12 && fread(pal, 1, 768, f) == 768) {
+                    tdg_apply_palette(mesh, pal);
+                }
+                fclose(f);
+            }
+            break;
+        }
+    }
+    for (i = 0; i < nfiles; i++) free(files[i]);
+    free(files);
+}
+
 static void load_textures(const char *mesh_path, const TdgMesh *mesh, Image *textures) {
     char dir[1024];
     char **files = NULL;
@@ -401,6 +429,7 @@ static int view_load(View *v, const char *path, int rx, int ry, int has_region, 
             free(bytes);
             return -1;
         }
+        load_objpal_for(path, &v->mesh);
         v->textures = calloc(v->mesh.ntex ? v->mesh.ntex : 1, sizeof *v->textures);
         if (v->mesh.ntex) {
             load_textures(path, &v->mesh, v->textures);

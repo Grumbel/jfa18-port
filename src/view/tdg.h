@@ -27,7 +27,9 @@ typedef struct {
     uint16_t kind; /* 0x301 and 0x8001 carry a normal per corner.
                       0x300 and 0x8000 carry one normal for the face.
                       0xf00 carries a color per corner and no stored normal. */
-    uint16_t tex;  /* index into textures, or 0xffff */
+    uint16_t tex;      /* index into textures, or 0xffff */
+    uint8_t has_color; /* 1 if color_idx holds an OBJPAL.PCX index (0x300/0x301) */
+    uint8_t color_idx;
     uint32_t first;
     uint16_t count;
 } TdgFace;
@@ -49,6 +51,8 @@ typedef struct {
 
 /* Returns 0 on success. On failure err receives a short reason. */
 int tdg_load(const uint8_t *bytes, size_t size, TdgMesh *mesh, char *err, size_t err_size);
+/* Applies a 256-entry RGB palette (OBJPAL.PCX) to 0x300/0x301 plain faces. */
+void tdg_apply_palette(TdgMesh *mesh, const uint8_t pal[768]);
 void tdg_free(TdgMesh *mesh);
 
 #endif

@@ -123,7 +123,7 @@ static int seen_add(Parse *p, uint32_t off) {
     }
 }
 
-static int add_face(Parse *p, uint16_t kind, uint16_t tex,
+static int add_face(Parse *p, uint16_t kind, uint16_t tex, int color_idx,
                     const TdgCorner *corners, uint16_t count) {
     TdgFace *f;
     uint32_t i;
@@ -161,6 +161,8 @@ static int add_face(Parse *p, uint16_t kind, uint16_t tex,
     f = &p->faces[p->nfaces++];
     f->kind = kind;
     f->tex = tex;
+    f->has_color = (uint8_t)(color_idx >= 0 ? 1 : 0);
+    f->color_idx = (uint8_t)(color_idx >= 0 ? (color_idx & 0xff) : 0);
     f->first = p->ncorners;
     f->count = count;
     memcpy(p->corners + p->ncorners, corners, (size_t)count * sizeof *corners);
@@ -484,7 +486,7 @@ static int take_face_300(Parse *p, uint32_t payload) {
             return rc < 0 ? -1 : 0;
         }
     }
-    return add_face(p, 0x300, 0xffff, tmp, (uint16_t)i);
+    return add_face(p, 0x300, 0xffff, (int)p->b[payload + 1], tmp, (uint16_t)i);
 }
 
 static int take_face_8001(Parse *p, uint32_t payload) {
@@ -517,7 +519,7 @@ static int take_face_8001(Parse *p, uint32_t payload) {
     }
     rc = place_corners(p, tmp, cnt);
     if (rc == 0) {
-        rc = add_face(p, 0x8001, tex, tmp, (uint16_t)cnt);
+        rc = add_face(p, 0x8001, tex, -1, tmp, (uint16_t)cnt);
     } else if (rc > 0) {
         rc = 0;
     }
@@ -554,7 +556,7 @@ static int take_face_301(Parse *p, uint32_t payload) {
     }
     rc = place_corners(p, tmp, cnt);
     if (rc == 0) {
-        rc = add_face(p, 0x301, 0xffff, tmp, (uint16_t)cnt);
+        rc = add_face(p, 0x301, 0xffff, (int)p->b[payload + 1], tmp, (uint16_t)cnt);
     } else if (rc > 0) {
         rc = 0;
     }
@@ -600,7 +602,7 @@ static int take_face_8000(Parse *p, uint32_t payload) {
     }
     rc = place_corners(p, tmp, cnt);
     if (rc == 0) {
-        rc = add_face(p, 0x8000, tex, tmp, (uint16_t)cnt);
+        rc = add_face(p, 0x8000, tex, -1, tmp, (uint16_t)cnt);
     } else if (rc > 0) {
         rc = 0;
     }
@@ -674,7 +676,7 @@ static int take_face_f00(Parse *p, uint32_t payload) {
     }
     rc = place_corners(p, tmp, cnt);
     if (rc == 0) {
-        rc = add_face(p, 0xf00, 0xffff, tmp, (uint16_t)cnt);
+        rc = add_face(p, 0xf00, 0xffff, -1, tmp, (uint16_t)cnt);
     } else if (rc > 0) {
         rc = 0;
     }
@@ -1023,7 +1025,7 @@ int tdg_load(const uint8_t *bytes, size_t size, TdgMesh *mesh, char *err, size_t
                          (i == 1 || i == 2) ? 1.f : 0.f,
                          (i >= 2) ? 1.f : 0.f);
         }
-        if (add_face(&parse, 0x300, ntex ? 0 : 0xffff, quad, (uint16_t)nverts)) {
+        if (add_face(&parse, 0x300, ntex ? 0 : 0xffff, -1, quad, (uint16_t)nverts)) {
             free(parse.faces);
             free(parse.corners);
             free(parse.verts);
@@ -1044,6 +1046,32 @@ int tdg_load(const uint8_t *bytes, size_t size, TdgMesh *mesh, char *err, size_t
     mesh->ncorners = parse.ncorners;
     mesh->dropped = parse.dropped;
     return 0;
+}
+
+void tdg_apply_palette(TdgMesh *mesh, const uint8_t pal[768]) {
+    uint32_t i, k;
+    if (!mesh || !pal) {
+        return;
+    }
+    for (i = 0; i < mesh->nfaces; i++) {
+        const TdgFace *f = &mesh->faces[i];
+        float r, g, b;
+        if (!f->has_color) {
+            continue;
+        }
+        r = (float)pal[f->color_idx * 3 + 0] * (1.f / 255.f);
+        g = (float)pal[f->color_idx * 3 + 1] * (1.f / 255.f);
+        b = (float)pal[f->color_idx * 3 + 2] * (1.f / 255.f);
+        for (k = 0; k < f->count; k++) {
+            TdgCorner *c = &mesh->corners[f->first + k];
+            if (!c->has_rgb) {
+                c->has_rgb = 1;
+                c->r = r;
+                c->g = g;
+                c->b = b;
+            }
+        }
+    }
 }
 
 void tdg_free(TdgMesh *mesh) {
