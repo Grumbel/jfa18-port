@@ -31,9 +31,9 @@ meshes uses the same left- or right-handed Y-up "F18 unit":
 | 3D models & textures | `.3DG`, `.PCX`, `.BMP`, `.TGA` | Parsed and drawn by `fa18view` |
 | Terrain mesh & textures | `NCAPE.SMP`, `NCAPE.TIL`, `LANDPAL.PCX` | Layout verified; preview renders cleanly |
 | Moving-map / overview | `.C1U`, `.C2U`, `.C4U`, `.H4U`, `.RDU` | Layout verified; preview renders cleanly |
-| Static world objects | `NCAPE.INS`, `NCAPE.FAM`, `Ncape/PLUGIN/*.PLG` | Record framing verified; model-id mapping pending |
-| Entity databases | `Data/F*DB.DAT` | Header and record sizes verified; field structs pending |
-| Missions & campaigns | `.CMF`, `.MCF`, `.FPF` (`CChunkFile`) | Directory verified; PKWARE DCL unpacker pending |
+| Static world objects | `NCAPE.INS`, `NCAPE.FAM`, `Ncape/PLUGIN/*.PLG` | 100% resolved (3237/3237) and rendered on terrain |
+| Entity databases | `Data/F*DB.DAT` | Names and `.3dg`/wreck/shadow offsets verified |
+| Missions & campaigns | `.CMF`, `.MCF`, `.FPF` (`CChunkFile`) | PKWARE DCL unpacker verified; `SMF\0` structure mapped |
 | Effects & sub-parts | `.WAK`, `.SPN`, `.TWP`, `.VUE` | Framing verified |
 | Audio & video | `SOUNDZ.RWV`, `.WAV`, `.WVE`, `.SMK` | Catalog verified |
 | UI & archives | `.CMP`, `.FNT`, `.LNG`, `.MTF`, `.MMF`, `.PRF` | Headers verified |
@@ -198,17 +198,34 @@ Common fields of an 82-byte payload:
 | `0x0c` | `u32` | Sub-count / flag (`0` or `1`) |
 | `0x10` | `u32` | Kind/flags (`0x1000` group, `0x12` concrete object, `0x1800` extended 110 B) |
 | `0x14` | `f64 × 3` | World position `(x, y, z)` in F18 units |
-| `0x2c` | `u16 × 3` | Orientation angles (`2π / 65536` turns) |
-| `0x32` | `u16 × 4` | Tile/cell coordinates and model/family index |
+| `0x2c` | `u16 × 3` | Euler angles (`2π / 65536` turns): `(pitch_X, roll_Z, yaw_Y)` |
+| `0x32` | `u16` | Tile/cell X index |
+| `0x34` | `u16` | Tile/cell Y index |
+| `0x36` | `u16` | Model ID indexing `NCAPE.FAM` (verified **3,237 / 3,237** concrete objects) |
+| `0x38` | `u16` | `0` |
 | `0x3a` | `u32 × 6` | Links / next IDs and flags |
 
 ### Families (`NCAPE.FAM`, 66,988 B)
 
-256-byte fixed group blocks starting with a 15-byte NUL-padded group name
-(`"First Group"`, `"Bridges"`, ...), a 1-byte entry count, and 48-byte
-slots holding NUL-terminated `.3dg` filenames (`BL01B.3dg`,
-`BUBRMD1B.3dg`, ...). Trailing records store base/destroyed pairs
-(`FUEL2B` / `BUFUEL2B`).
+Starts with 256-byte family group blocks (`char name[15]`, `u8 count`,
+48-byte `.3dg` slots), followed at **`0x0fa0`** by a stream of
+length-prefixed model records (`u32 payload_len`, then `payload_len`
+bytes) terminated by `u32 0` at `0x105a8`:
+
+* **404** records in North Cape (`len` = `138`..`242`).
+* `+0x00`: `u32 kind` (`0` normal, `1` runway/taxiway with polygon)
+* `+0x04`: `char description[48]`
+* `+0x34`: `u32 id` (matches `NCAPE.INS` `+0x36`)
+* `+0x38`: `u32 rflag` (`0`, `2`, `3`, or `4`)
+* `model_off = 0x66 + (8 if rflag == 3 else 0x68 if rflag == 4 else 0)`:
+  * `model_off + 0`: `char model_name[21]` (intact `.3dg` stem)
+  * `model_off + 21`: `char wreck_name[11]` (destroyed `.3dg` stem)
+
+All **3,237** concrete `NCAPE.INS` records (`sz == 82 && !(flags & 0x1000)`)
+resolve cleanly to existing `.3dg` files in `Ncape/OBJECTS` using this
+mapping. Top placed models include `WARE01B.3DG` (150), `BUNKER3B.3DG`
+(107), `SMBLDB.3DG` (92), `LTGRS01B.3DG` (91), `FUEL3B.3DG` (88), and
+`ARUN01B.3DG` (71).
 
 ### Plug-ins (`Ncape/PLUGIN/*.PLG`, 100 files)
 
@@ -245,21 +262,26 @@ Chunk payloads start at `0x110`. The directory at `table_offset` holds
 | `0x14` | `u32` | Flags |
 | `0x18` | `u32 × 2` | Reserved (`0`) |
 
-Known `.CMF` chunk IDs:
+Known `.CMF` chunk IDs (all verified with PKWARE DCL `explode` on
+`DEFAULT.CMF`, `INSTANT2.CMF`, and `1A01AE.CMF`):
 
-* `0x0010`: core mission state (entities, waypoints, weather, time)
-* `0x0050`: mission summary/strings
+* `0x0010`: core mission state, an embedded **`SMF\0`** file:
+  * `+0x00`: `char magic[4] = "SMF\0"`, `u32 version = 0x2194`, `u32 = 2`, `u32 = 1`
+  * `+0x10`: `u32 ins_block_size` (length of embedded mission object block)
+  * `+0x14`: `u32 header_tail` (`4`), followed at `+0x18` by `ins_block_size` bytes of length-prefixed instance records (same layout as `NCAPE.INS`)
+  * After `ins_block`: map bounding box (`0x47fd17` default; `1A01AE.CMF` stores `minX, minZ, maxX, maxZ` in feet), briefing text, package elements, supporting flights, takeoff time (`450` = 07:30 on `DEFAULT.CMF`), weather, and air/ship/vehicle/waypoint/debrief records.
+* `0x0050`: mission summary/strings (e.g. `1a01ae.bmp`, briefing audio `.wav`, short description)
 * `0x0060`: 10,924-byte fixed block
-* `0x0070`: mission metadata/text
-* `0x0102`: 276,534-byte briefing map BMP (optional)
+* `0x0070`: mission metadata/text (`1A01AE` + summary)
+* `0x0102`: 276,534-byte 384×240 24-bit BMP briefing map (optional)
 * `0x0118`: 132-byte mission config (matches `Resource/F18Mission.cgf`)
-* `0x0120`: 276,534-byte target image BMP (optional)
+* `0x0120`: 276,534-byte 384×240 24-bit BMP target image (optional)
 
-Known `.MCF` chunk IDs:
+Known `.MCF` chunk IDs (verified on `GRAND.MCF`):
 
-* `0x0122`: 91,232-byte campaign map/image
-* `0x0124`: 91,232-byte campaign overlay/image
-* `0x0126`: campaign node/phase graph
+* `0x0122`: 91,232-byte 174×174 24-bit BMP campaign map/image
+* `0x0124`: 91,232-byte 174×174 24-bit BMP campaign overlay/image
+* `0x0126`: campaign definition (`"Grand Campaign"`, briefings, resources, node/phase graph)
 
 Known `.FPF` chunk IDs: `0x0000`, `0x0005`, `0x0011`, `0x0012`.
 
@@ -314,19 +336,23 @@ header: `char magic[4]`, `u32 date_mmddyy` (`71697` = 07/16/97,
 `101097` = 10/10/97, `102897` = 10/28/97), `u32 major = 1`, `u32 minor = 0`,
 `u32 count`, followed by `count` fixed-size C structs:
 
-| File | Magic | Count | Record bytes | First record / key strings |
-| --- | --- | ---: | ---: | --- |
-| `FAIRDB.DAT` | `DBF\0` | 88 | 596 | `F-15E (USAF)`, model `f15e.3dg` @+140, `f15e` @+172, shadow `f15shh` @+204, code `F15` @+576 |
-| `FSHIPDB.DAT` | `DBF\0` | 22 | 972 | `CVN-76 USS Reagan`, model `nitb5` @+96 / @+128 |
-| `FVEHIDB.DAT` | `DBF\0` | 62 | 260 | `M1A2 MBT`, model `m1a1us` @+88, wreck `bum1a1b` @+120 |
-| `FRADDB.DAT` | `DBF\0` | 73 | 140 | `NONE` (radar specs) |
-| `FWEAPDB.DAT` | `DBF\0` | 200 | 300 | `NONE`, model `waim7b` @+120 |
-| `FLOADDB.DAT` | `DBF\0` | 42 | 3440 | Weapon loadouts (standard) |
-| `FNLOADDB.DAT` | `DBF\0` | 46 | 18640 | Weapon loadouts (1.01F patched) |
-| `NCAPELAB.DAT` | `WLF\0` | 53 | 376 | World labels (`Arctic Sea`, ...) |
-| `WLDLAB.DAT` | `WLF\0` | 1 | 376 | World label (`Mike International`) |
-| `FENCE.DAT` | `FNC\0` | 4 | 804 | Airspace/no-fly fence polygons |
-| `FENCE2.DAT` | `FNC\0` | 5 | 804 | Airspace/no-fly fence polygons |
+| File | Magic | Count | Record bytes | `.3dg` match | Key offsets |
+| --- | --- | ---: | ---: | --- | --- |
+| `FAIRDB.DAT` | `DBF\0` | 88 | 596 | 60/88 | `+4` name, `+140` `.3dg`, `+172` stem, `+204` shadow, `+576` short code |
+| `FSHIPDB.DAT` | `DBF\0` | 22 | 972 | 22/22 | `+4` name, `+96` model, `+128` wreck |
+| `FVEHIDB.DAT` | `DBF\0` | 62 | 260 | 49/62 | `+4` name, `+88` model, `+120` wreck |
+| `FRADDB.DAT` | `DBF\0` | 73 | 140 | — | `+4` name (radar specs) |
+| `FWEAPDB.DAT` | `DBF\0` | 200 | 300 | 200/200 | `+4` name, `+120` model |
+| `FLOADDB.DAT` | `DBF\0` | 42 | 3440 | — | Weapon loadouts (standard) |
+| `FNLOADDB.DAT` | `DBF\0` | 46 | 18640 | — | Weapon loadouts (1.01F patched) |
+| `NCAPELAB.DAT` | `WLF\0` | 53 | 376 | — | World labels (`Arctic Sea`, ...) |
+| `WLDLAB.DAT` | `WLF\0` | 1 | 376 | — | World label (`Mike International`) |
+| `FENCE.DAT` | `FNC\0` | 4 | 804 | — | Airspace/no-fly fence polygons |
+| `FENCE2.DAT` | `FNC\0` | 5 | 804 | — | Airspace/no-fly fence polygons |
+
+Missing entries in `FAIRDB.DAT` (28) and `FVEHIDB.DAT` (13) are leftover
+F-15E entries whose `.3dg` files are not shipped (e.g. `f111b.3dg`,
+`camel2b`). Every ship (`22/22`) and weapon (`200/200`) resolves cleanly.
 
 ## Object sidecars (`Ncape/OBJECTS/`)
 
