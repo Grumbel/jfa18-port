@@ -314,7 +314,7 @@ static void view_clear(View *v) {
     memset(v, 0, sizeof *v);
 }
 
-static int view_load(View *v, const char *path, int rx, int ry, int patch) {
+static int view_load(View *v, const char *path, int rx, int ry, int has_region, int patch) {
     size_t sz = 0;
     char *bytes;
     char err[160];
@@ -344,12 +344,14 @@ static int view_load(View *v, const char *path, int rx, int ry, int patch) {
                        u->label, u->model, u->side, u->x, u->z);
             }
         }
-        if (v->mission.nwaypoints > 0) {
-            cx = (int)(v->mission.waypoints[0].x / 285.61328f);
-            cy = (int)(v->mission.waypoints[0].z / 285.61328f);
-        } else if (v->mission.max_x > v->mission.min_x) {
-            cx = (int)((v->mission.min_x + v->mission.max_x) * 0.5f / 285.61328f);
-            cy = (int)((v->mission.min_z + v->mission.max_z) * 0.5f / 285.61328f);
+        if (!has_region) {
+            if (v->mission.nwaypoints > 0) {
+                cx = (int)(v->mission.waypoints[0].x / 285.61328f);
+                cy = (int)(v->mission.waypoints[0].z / 285.61328f);
+            } else if (v->mission.max_x > v->mission.min_x) {
+                cx = (int)((v->mission.min_x + v->mission.max_x) * 0.5f / 285.61328f);
+                cy = (int)((v->mission.min_z + v->mission.max_z) * 0.5f / 285.61328f);
+            }
         }
         snprintf(smp, sizeof smp, "%s/Ncape/NCAPE.SMP", v->mission.game_root);
         if (terrain_load_patch(smp, cx, cy, patch, &v->terrain, err, sizeof err)) {
@@ -444,7 +446,7 @@ int main(int argc, char **argv) {
     float pitch = 26.f * 3.14159265f / 180.f;
     float zoom = 1.f;
     int wire = 0, which = 3, check = 0;
-    int region_x = 720, region_y = 2480, patch = 128, focus_idx = 0;
+    int region_x = 720, region_y = 2480, has_region = 0, patch = 128, focus_idx = 0;
     int i;
     for (i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "-h") || !strcmp(argv[i], "--help")) {
@@ -469,6 +471,7 @@ int main(int argc, char **argv) {
                 fprintf(stderr, "--region must be X,Y\n");
                 return 1;
             }
+            has_region = 1;
         } else if (!strcmp(argv[i], "--patch") && i + 1 < argc) {
             patch = atoi(argv[++i]);
             if (patch < 4 || patch > 512) {
@@ -562,7 +565,7 @@ int main(int argc, char **argv) {
                 index = nfiles - 1;
             }
         }
-        if (view_load(&view, files[index], region_x, region_y, patch)) {
+        if (view_load(&view, files[index], region_x, region_y, has_region, patch)) {
             status = 1;
             goto done;
         }
@@ -645,32 +648,36 @@ int main(int argc, char **argv) {
                             if (view.is_terrain) {
                                 region_x += patch / 2;
                                 if (region_x > view.terrain.grid_w - 1) region_x = view.terrain.grid_w - 1;
+                                has_region = 1;
                             } else {
                                 index = (index + 1) % nfiles;
                             }
-                            view_load(&view, files[index], region_x, region_y, patch);
+                            view_load(&view, files[index], region_x, region_y, has_region, patch);
                             SDL_SetWindowTitle(window, view.title);
                             upload = 1;
                         } else if (key == SDLK_LEFT || key == SDLK_P) {
                             if (view.is_terrain) {
                                 region_x -= patch / 2;
                                 if (region_x < 0) region_x = 0;
+                                has_region = 1;
                             } else {
                                 index = (index + nfiles - 1) % nfiles;
                             }
-                            view_load(&view, files[index], region_x, region_y, patch);
+                            view_load(&view, files[index], region_x, region_y, has_region, patch);
                             SDL_SetWindowTitle(window, view.title);
                             upload = 1;
                         } else if (key == SDLK_UP && view.is_terrain) {
                             region_y -= patch / 2;
                             if (region_y < 0) region_y = 0;
-                            view_load(&view, files[index], region_x, region_y, patch);
+                            has_region = 1;
+                            view_load(&view, files[index], region_x, region_y, has_region, patch);
                             SDL_SetWindowTitle(window, view.title);
                             upload = 1;
                         } else if (key == SDLK_DOWN && view.is_terrain) {
                             region_y += patch / 2;
                             if (region_y > view.terrain.grid_h - 1) region_y = view.terrain.grid_h - 1;
-                            view_load(&view, files[index], region_x, region_y, patch);
+                            has_region = 1;
+                            view_load(&view, files[index], region_x, region_y, has_region, patch);
                             SDL_SetWindowTitle(window, view.title);
                             upload = 1;
                         } else if ((key == SDLK_TAB || key == SDLK_RIGHTBRACKET || key == SDLK_LEFTBRACKET) &&

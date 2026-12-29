@@ -124,7 +124,7 @@ static int load_fam(const char *path, FamEntry **out, int *out_n) {
             kind = ru32(body + 0x00);
             rid = ru32(body + 0x34);
             rflag = ru32(body + 0x38);
-            moff = 0x66u + (rflag == 3u ? 8u : (rflag == 4u ? 0x68u : 0u));
+            moff = 0x66u + ((rflag == 2u || rflag == 3u) ? 8u : (rflag == 4u ? 0x68u : 0u));
             if (moff + 21u <= rlen) {
                 if (n == cap) {
                     int next = cap ? cap * 2 : 128;
@@ -332,7 +332,7 @@ int world_load_for_patch(const char *smp_path, TerrainPatch *patch,
             break;
         }
         body = ins + pos + 4;
-        if (rlen == 82) {
+        if (rlen == 82 || rlen == 90 || rlen == 170) {
             flags = ru32(body + 0x10);
             if ((flags & 0x1000u) == 0) {
                 x = rf64(body + 0x14);
@@ -425,7 +425,8 @@ int world_add_mission(WorldScene *scene, const Mission *mission,
                 uint32_t rlen = ru32(mission->ins_blob + pos);
                 const uint8_t *body = mission->ins_blob + pos + 4;
                 if (rlen == 0 || pos + 4 + rlen > mission->ins_size) break;
-                if (rlen == 82 && (ru32(body + 0x10) & 0x1000u) == 0) {
+                if ((rlen == 82 || rlen == 90 || rlen == 170) &&
+                    (ru32(body + 0x10) & 0x1000u) == 0) {
                     double x = rf64(body + 0x14), y = rf64(body + 0x1c), z = rf64(body + 0x24);
                     const FamEntry *fe = fam_lookup(fam, nfam, ru16(body + 0x36));
                     if (fe && fe->model[0]) {
@@ -554,6 +555,26 @@ int world_add_mission(WorldScene *scene, const Mission *mission,
         }
         if (u->kind == 2) {
             add_focus(scene, u->label[0] ? u->label : u->model, ux, uy + 15.f, uz, 380.f);
+        }
+    }
+
+    /* 4. Register focus targets for embedded plug-in sites (rlen == 110). */
+    if (mission->ins_blob && mission->ins_size >= 4) {
+        size_t pos = 0;
+        int site_idx = 0;
+        while (pos + 4 <= mission->ins_size) {
+            uint32_t rlen = ru32(mission->ins_blob + pos);
+            const uint8_t *body = mission->ins_blob + pos + 4;
+            if (rlen == 0 || pos + 4 + rlen > mission->ins_size) break;
+            if (rlen == 110) {
+                double x = rf64(body + 0x14), z = rf64(body + 0x24);
+                float gy = sample_patch_y(patch, x, z);
+                char slabel[48];
+                site_idx++;
+                snprintf(slabel, sizeof slabel, "Site %d", site_idx);
+                add_focus(scene, slabel, (float)(x - cx), gy + 8.f, (float)(z - cz), 220.f);
+            }
+            pos += 4 + rlen;
         }
     }
 
