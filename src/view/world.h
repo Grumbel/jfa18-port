@@ -27,6 +27,12 @@ typedef struct {
     int anim_idx;     /* index into mission->flights or mission->units */
     int focus_idx;    /* index into WorldScene.focuses, or -1 */
     float form_right, form_up, form_back; /* local formation offset */
+    int parent_idx;   /* -1 for root instances, else parent WorldInstance index */
+    float attach_x, attach_y, attach_z;
+    float attach_rot[9]; /* row-major 3x3 socket orientation */
+    int has_attach_rot;
+    float mat[9];     /* column-major 3x3 world rotation when has_mat is set */
+    int has_mat;
 } WorldInstance;
 
 typedef struct {

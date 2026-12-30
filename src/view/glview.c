@@ -899,6 +899,10 @@ void gl_set_terrain(GlView *view, const TerrainPatch *t, const WorldScene *world
                 view->instances[i].rot[0] = world->instances[i].rot[0];
                 view->instances[i].rot[1] = world->instances[i].rot[1];
                 view->instances[i].rot[2] = world->instances[i].rot[2];
+                view->instances[i].has_mat = world->instances[i].has_mat;
+                if (world->instances[i].has_mat) {
+                    memcpy(view->instances[i].mat, world->instances[i].mat, sizeof view->instances[i].mat);
+                }
             }
         }
         if (world->nlines > 0 && world->lines) {
@@ -946,6 +950,10 @@ void gl_update_instances(GlView *view, const WorldScene *world) {
         view->instances[i].rot[0] = world->instances[i].rot[0];
         view->instances[i].rot[1] = world->instances[i].rot[1];
         view->instances[i].rot[2] = world->instances[i].rot[2];
+        view->instances[i].has_mat = world->instances[i].has_mat;
+        if (world->instances[i].has_mat) {
+            memcpy(view->instances[i].mat, world->instances[i].mat, sizeof view->instances[i].mat);
+        }
     }
 }
 
@@ -1165,7 +1173,11 @@ static void draw_terrain_scene(GlView *view, float cx, float cy, float cz,
         if (inst->model_idx < 0 || inst->model_idx >= view->nmodels) continue;
         gm = &view->models[inst->model_idx];
         if (!gm->vao || (!gm->nbatches && !gm->nlverts && !gm->npverts)) continue;
-        euler_mat3(inst->rot, m);
+        if (inst->has_mat) {
+            memcpy(m, inst->mat, sizeof m);
+        } else {
+            euler_mat3(inst->rot, m);
+        }
         glUniform3f(view->u_obj_pos, inst->x, inst->y, inst->z);
         glUniformMatrix3fv(view->u_obj_rot, 1, GL_FALSE, m);
         if (gm->nbatches) {

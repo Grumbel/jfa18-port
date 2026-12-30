@@ -400,6 +400,7 @@ int world_load_for_patch(const char *smp_path, TerrainPatch *patch,
                             out->instances[out->ninstances].rot[1] = (float)(ru16(body + 0x2e) * turn);
                             out->instances[out->ninstances].rot[2] = (float)(ru16(body + 0x30) * turn);
                             out->instances[out->ninstances].focus_idx = -1;
+                            out->instances[out->ninstances].parent_idx = -1;
                             out->ninstances++;
                         }
                     }
@@ -413,6 +414,8 @@ int world_load_for_patch(const char *smp_path, TerrainPatch *patch,
     free(fam);
     return 0;
 }
+
+static void update_attachments(WorldScene *scene);
 
 int world_add_mission(WorldScene *scene, const Mission *mission,
                       const TerrainPatch *patch, const char *smp_path) {
@@ -475,6 +478,7 @@ int world_add_mission(WorldScene *scene, const Mission *mission,
                                 wi->rot[1] = (float)(ru16(body + 0x2e) * turn);
                                 wi->rot[2] = (float)(ru16(body + 0x30) * turn);
                                 wi->focus_idx = -1;
+                                wi->parent_idx = -1;
                             }
                         }
                     }
@@ -535,14 +539,19 @@ int world_add_mission(WorldScene *scene, const Mission *mission,
             static const float FR[4] = {0.f, 36.f, -40.f, -76.f};
             static const float FU[4] = {0.f, 2.f, 4.f, 6.f};
             static const float FB[4] = {0.f, 28.f, 32.f, 60.f};
+            static const uint16_t PYLON_SLOT[9] = {
+                11, 14, 17, 21, 23, 27, 29, 32, 35
+            };
             float fx = -sinf(yaw), fz = -cosf(yaw);
             float rx = cosf(yaw), rz = -sinf(yaw);
+            int parent_idx, st;
             WorldInstance *g = realloc(scene->instances,
                                        (size_t)(scene->ninstances + 1) * sizeof *g);
             WorldInstance *wi;
             if (!g) return -1;
             scene->instances = g;
-            wi = &scene->instances[scene->ninstances++];
+            parent_idx = scene->ninstances++;
+            wi = &scene->instances[parent_idx];
             memset(wi, 0, sizeof *wi);
             wi->model_idx = mi;
             wi->x = bx + rx * FR[k] - fx * FB[k];
@@ -554,9 +563,49 @@ int world_add_mission(WorldScene *scene, const Mission *mission,
             wi->anim_kind = 1;
             wi->anim_idx = i;
             wi->focus_idx = (k == 0) ? scene->nfocuses : -1;
+            wi->parent_idx = -1;
             wi->form_right = FR[k];
             wi->form_up = FU[k];
             wi->form_back = FB[k];
+
+            /* Attach resolved FNLOADDB weapon stores onto 0x70000 pylon sockets. */
+            for (st = 0; st < f->nstores; st++) {
+                const MissionStore *ms = &f->stores[st];
+                const TdgSocket *sk = NULL;
+                const TdgMesh *pm = &scene->models[mi].mesh;
+                FamEntry wfe;
+                uint16_t want_slot;
+                uint32_t si;
+                int wmi;
+                WorldInstance *cg, *cw;
+                if (ms->station >= 9 || !ms->model[0]) continue;
+                want_slot = PYLON_SLOT[ms->station];
+                for (si = 0; si < pm->nsockets; si++) {
+                    if (pm->sockets[si].slot == want_slot) {
+                        sk = &pm->sockets[si];
+                        break;
+                    }
+                }
+                if (!sk) continue;
+                memset(&wfe, 0, sizeof wfe);
+                snprintf(wfe.model, sizeof wfe.model, "%s", ms->model);
+                wmi = find_or_add_model(scene, &wfe, objdir);
+                if (wmi < 0 || !scene->models[wmi].valid) continue;
+                cg = realloc(scene->instances,
+                             (size_t)(scene->ninstances + 1) * sizeof *cg);
+                if (!cg) return -1;
+                scene->instances = cg;
+                cw = &scene->instances[scene->ninstances++];
+                memset(cw, 0, sizeof *cw);
+                cw->model_idx = wmi;
+                cw->focus_idx = -1;
+                cw->parent_idx = parent_idx;
+                cw->attach_x = sk->x;
+                cw->attach_y = sk->y - 0.18f;
+                cw->attach_z = sk->z;
+                memcpy(cw->attach_rot, sk->m, sizeof cw->attach_rot);
+                cw->has_attach_rot = 1;
+            }
         }
         add_focus(scene, f->name, bx, by + 2.f, bz,
                   (float)cx + bx, (float)cz + bz, yaw, 190.f);
@@ -599,6 +648,7 @@ int world_add_mission(WorldScene *scene, const Mission *mission,
             wi->anim_kind = 2;
             wi->anim_idx = i;
             wi->focus_idx = (u->kind == 2) ? scene->nfocuses : -1;
+            wi->parent_idx = -1;
         }
         if (u->kind == 2) {
             add_focus(scene, u->label[0] ? u->label : u->model, ux, uy + 15.f, uz,
@@ -627,6 +677,7 @@ int world_add_mission(WorldScene *scene, const Mission *mission,
         }
     }
 
+    update_attachments(scene);
     if (scene->nfocuses > 0) {
         scene->has_focus = 1;
         scene->focus_x = scene->focuses[0].x;
@@ -711,6 +762,51 @@ static void eval_route(const MissionWaypoint *wps, int n_wps, float default_kts,
     }
 }
 
+static void euler_mat3_col(const float rot[3], float m[9]) {
+    float cx = cosf(rot[0]), sx = sinf(rot[0]);
+    float cz = cosf(rot[1]), sz = sinf(rot[1]);
+    float cy = cosf(rot[2]), sy = sinf(rot[2]);
+    m[0] = cy * cz + sy * sx * sz;
+    m[1] = cx * sz;
+    m[2] = -sy * cz + cy * sx * sz;
+    m[3] = -cy * sz + sy * sx * cz;
+    m[4] = cx * cz;
+    m[5] = sy * sz + cy * sx * cz;
+    m[6] = sy * cx;
+    m[7] = -sx;
+    m[8] = cy * cx;
+}
+
+static void update_attachments(WorldScene *scene) {
+    int i;
+    for (i = 0; i < scene->ninstances; i++) {
+        WorldInstance *cw = &scene->instances[i];
+        const WorldInstance *pw;
+        float pm[9];
+        if (cw->parent_idx < 0 || cw->parent_idx >= scene->ninstances) continue;
+        pw = &scene->instances[cw->parent_idx];
+        euler_mat3_col(pw->rot, pm);
+        cw->x = pw->x + pm[0] * cw->attach_x + pm[3] * cw->attach_y + pm[6] * cw->attach_z;
+        cw->y = pw->y + pm[1] * cw->attach_x + pm[4] * cw->attach_y + pm[7] * cw->attach_z;
+        cw->z = pw->z + pm[2] * cw->attach_x + pm[5] * cw->attach_y + pm[8] * cw->attach_z;
+        if (cw->has_attach_rot) {
+            /* Column-major pm * row-major attach_rot -> column-major cw->mat. */
+            int r, c;
+            for (c = 0; c < 3; c++) {
+                for (r = 0; r < 3; r++) {
+                    cw->mat[c * 3 + r] =
+                        pm[0 * 3 + r] * cw->attach_rot[0 * 3 + c] +
+                        pm[1 * 3 + r] * cw->attach_rot[1 * 3 + c] +
+                        pm[2 * 3 + r] * cw->attach_rot[2 * 3 + c];
+                }
+            }
+        } else {
+            memcpy(cw->mat, pm, sizeof cw->mat);
+        }
+        cw->has_mat = 1;
+    }
+}
+
 void world_update_mission(WorldScene *scene, const Mission *mission,
                           const TerrainPatch *patch, float sim_time_sec) {
     double cs, cx, cz;
@@ -771,4 +867,5 @@ void world_update_mission(WorldScene *scene, const Mission *mission,
             }
         }
     }
+    update_attachments(scene);
 }

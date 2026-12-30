@@ -301,6 +301,7 @@ Known `.CMF` chunk IDs (all verified with PKWARE DCL `explode` on
       * `+0x20`: `u32 side` (`0` red, `1` blue, `2` neutral)
       * `+0x24`: `u32 flight_size` (`1..8` on lead slot, `0xffffffff` on wingmen)
       * `+0x28`: `u32 route_idx`
+      * `+0x60`: `u32 loadout_idx` (indexes the preset array in `Data/FNLOADDB.DAT` via `FAIRDB.DAT+0x84`)
     * **Plug-in array**: `u32 n_plugins`, followed by `n_plugins` × `68`-byte (`0x44`) records naming `Ncape/PLUGIN/*.PLG` files at `+0x08` (e.g. `SA18.PLG`, `SA10B.PLG`, `HAWKMED.PLG`, `GCI_SML2.PLG`)
     * **Mobile unit array** (ships & vehicles): `u32 n_mobile`, followed by `n_mobile` variable-length records:
       * `+0x00`: `u32 index`, `+0x04`: `u32 side`, `+0x08`: `u32 db_id` (`FSHIPDB.DAT` when `kind == 2`, `FVEHIDB.DAT` when `kind == 1`), `+0x0c`: `u32 count`
@@ -379,13 +380,13 @@ header: `char magic[4]`, `u32 date_mmddyy` (`71697` = 07/16/97,
 
 | File | Magic | Count | Record bytes | `.3dg` match | Key offsets |
 | --- | --- | ---: | ---: | --- | --- |
-| `FAIRDB.DAT` | `DBF\0` | 88 | 596 | 60/88 | `+4` name, `+140` `.3dg`, `+172` stem, `+204` shadow, `+576` short code |
+| `FAIRDB.DAT` | `DBF\0` | 88 | 596 | 60/88 | `+4` name, `+132` (`0x84`) `FNLOADDB` id, `+140` `.3dg`, `+172` stem, `+204` shadow, `+576` short code |
 | `FSHIPDB.DAT` | `DBF\0` | 22 | 972 | 22/22 | `+4` name, `+96` model, `+128` wreck |
 | `FVEHIDB.DAT` | `DBF\0` | 62 | 260 | 49/62 | `+4` name, `+88` model, `+120` wreck |
 | `FRADDB.DAT` | `DBF\0` | 73 | 140 | — | `+4` name (radar specs) |
-| `FWEAPDB.DAT` | `DBF\0` | 200 | 300 | 200/200 | `+4` name, `+120` model |
+| `FWEAPDB.DAT` | `DBF\0` | 200 | 300 | 200/200 | `+4` name, `+120` (`0x78`) `.3dg` stem |
 | `FLOADDB.DAT` | `DBF\0` | 42 | 3440 | — | Weapon loadouts (standard) |
-| `FNLOADDB.DAT` | `DBF\0` | 46 | 18640 | — | Weapon loadouts (1.01F patched) |
+| `FNLOADDB.DAT` | `DBF\0` | 46 | 18640 | — | `+0` id, `+4` name, `+0x24` `n_presets`, `+0x28` + `p*0x26c` (`+0` label, `+0x20` `n_stations`, `+0x2c + s*28`: `+0` station, `+20` `FWEAPDB` id, `+24` count) |
 | `NCAPELAB.DAT` | `WLF\0` | 53 | 376 | — | World labels (`Arctic Sea`, ...) |
 | `WLDLAB.DAT` | `WLF\0` | 1 | 376 | — | World label (`Mike International`) |
 | `FENCE.DAT` | `FNC\0` | 4 | 804 | — | Airspace/no-fly fence polygons |

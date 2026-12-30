@@ -371,9 +371,10 @@ static int view_load(View *v, const char *path, int rx, int ry, int has_region, 
                v->mission.nwaypoints, v->mission.nplugins, v->mission.n_ins);
         for (i = 0; i < v->mission.nflights; i++) {
             const MissionFlight *f = &v->mission.flights[i];
-            printf("  [%2d] %ux %-22s (%-12s) side=%u wp=%u..+%u alt=%uft spd=%ukts\n",
+            printf("  [%2d] %ux %-22s (%-12s) side=%u wp=%u..+%u alt=%uft spd=%ukts%s%s\n",
                    i, f->count, f->name, f->model, f->side, f->first_wp, f->wp_count,
-                   f->alt_ft, f->speed_kts);
+                   f->alt_ft, f->speed_kts,
+                   f->loadout_name[0] ? " load=" : "", f->loadout_name);
         }
         for (i = 0; i < v->mission.nunits; i++) {
             const MissionUnit *u = &v->mission.units[i];

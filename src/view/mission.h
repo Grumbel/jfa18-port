@@ -7,6 +7,12 @@
 #include <stdint.h>
 
 typedef struct {
+    uint32_t station; /* 0..8 external pylon index */
+    uint32_t count;
+    char model[32];   /* .3dg stem from FWEAPDB.DAT+0x78 */
+} MissionStore;
+
+typedef struct {
     uint32_t fairdb_id;
     char name[32];
     char model[32];   /* .3dg filename from FAIRDB.DAT */
@@ -15,6 +21,10 @@ typedef struct {
     uint32_t side;    /* 0 red, 1 blue, 2 neutral */
     uint32_t count;   /* aircraft in flight (1..8) */
     uint32_t route_idx;
+    uint32_t loadout_idx;
+    char loadout_name[32];
+    MissionStore stores[9];
+    int nstores;
     uint32_t first_wp;
     uint32_t wp_count;
 } MissionFlight;

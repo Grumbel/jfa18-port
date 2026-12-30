@@ -104,12 +104,13 @@ static int find_game_root(const char *cmf_path, char *root, size_t n) {
 
 typedef struct {
     uint32_t id;
+    uint32_t fnload_id;
     char name[32];
     char model[32];
 } DbEntry;
 
 static int load_db(const char *game_root, const char *filename,
-                   size_t rec_sz, size_t model_off,
+                   size_t rec_sz, size_t model_off, size_t fnload_off,
                    DbEntry **out, int *out_n) {
     char datadir[1280], path[1400];
     uint8_t *b;
@@ -140,6 +141,7 @@ static int load_db(const char *game_root, const char *filename,
     for (i = 0; i < cnt; i++) {
         const uint8_t *r = b + 20u + (size_t)i * rec_sz;
         arr[i].id = ru32(r);
+        arr[i].fnload_id = fnload_off ? ru32(r + fnload_off) : 0;
         memcpy(arr[i].name, r + 4, 31);
         arr[i].name[31] = 0;
         memcpy(arr[i].model, r + model_off, 31);
@@ -149,6 +151,53 @@ static int load_db(const char *game_root, const char *filename,
     *out = arr;
     *out_n = (int)cnt;
     return 0;
+}
+
+static void populate_flight_loadout(MissionFlight *f, uint32_t fnload_id,
+                                    const uint8_t *nldb, size_t nldb_sz,
+                                    const DbEntry *weapdb, int nweap) {
+    uint32_t ncnt, i;
+    if (!nldb || nldb_sz < 20 || memcmp(nldb, "DBF\0", 4) != 0) {
+        return;
+    }
+    ncnt = ru32(nldb + 16);
+    for (i = 0; i < ncnt && 20u + (size_t)(i + 1) * 18640u <= nldb_sz; i++) {
+        const uint8_t *r = nldb + 20u + (size_t)i * 18640u;
+        uint32_t npres, ns, s;
+        const uint8_t *pr;
+        if (ru32(r) != fnload_id) continue;
+        npres = ru32(r + 0x24);
+        if (f->loadout_idx >= npres || f->loadout_idx >= 30u) return;
+        pr = r + 0x28u + (size_t)f->loadout_idx * 0x26cu;
+        memcpy(f->loadout_name, pr, 31);
+        f->loadout_name[31] = 0;
+        ns = ru32(pr + 0x20);
+        /* F/A-18E/F 13-station layout: [0..1] chaff/gun, [2]/[12] wingtips
+           (built into F18ED.3DG), [3..11] external pylons 0..8. */
+        if (ns == 13 && weapdb && nweap > 0) {
+            for (s = 3; s <= 11; s++) {
+                const uint8_t *st = pr + 0x2cu + (size_t)s * 28u;
+                uint32_t wid = ru32(st + 20);
+                uint32_t cnt = ru32(st + 24);
+                const DbEntry *we;
+                if (!cnt) continue;
+                we = NULL;
+                {
+                    int k;
+                    for (k = 0; k < nweap; k++) {
+                        if (weapdb[k].id == wid) { we = &weapdb[k]; break; }
+                    }
+                }
+                if (we && we->model[0] && f->nstores < 9) {
+                    MissionStore *ms = &f->stores[f->nstores++];
+                    ms->station = s - 3u;
+                    ms->count = cnt;
+                    snprintf(ms->model, sizeof ms->model, "%s", we->model);
+                }
+            }
+        }
+        return;
+    }
 }
 
 static const DbEntry *db_find(const DbEntry *db, int n, uint32_t id) {
@@ -219,8 +268,10 @@ int mission_load(const char *cmf_path, Mission *out, char *err, size_t err_size)
     uint32_t ins_sz, magic;
     const uint8_t *tail;
     size_t tail_sz, pos, o;
-    DbEntry *airdb = NULL, *shipdb = NULL, *vehdb = NULL;
-    int nair = 0, nship = 0, nveh = 0;
+    DbEntry *airdb = NULL, *shipdb = NULL, *vehdb = NULL, *weapdb = NULL;
+    int nair = 0, nship = 0, nveh = 0, nweap = 0;
+    uint8_t *nldb = NULL;
+    size_t nldb_sz = 0;
     size_t ac_off = 0;
     uint32_t n_ac = 0;
 
@@ -254,14 +305,20 @@ int mission_load(const char *cmf_path, Mission *out, char *err, size_t err_size)
     free(file);
 
     if (find_game_root(cmf_path, out->game_root, sizeof out->game_root) == 0) {
-        load_db(out->game_root, "fairdb.dat", 596, 140, &airdb, &nair);
-        load_db(out->game_root, "fshipdb.dat", 972, 96, &shipdb, &nship);
-        load_db(out->game_root, "fvehidb.dat", 260, 88, &vehdb, &nveh);
+        char datadir[1280], nldb_path[1400];
+        load_db(out->game_root, "fairdb.dat", 596, 140, 0x84, &airdb, &nair);
+        load_db(out->game_root, "fshipdb.dat", 972, 96, 0, &shipdb, &nship);
+        load_db(out->game_root, "fvehidb.dat", 260, 88, 0, &vehdb, &nveh);
+        load_db(out->game_root, "fweapdb.dat", 300, 120, 0, &weapdb, &nweap);
+        if (find_ci(out->game_root, "data", datadir, sizeof datadir) == 0 &&
+            find_ci(datadir, "fnloaddb.dat", nldb_path, sizeof nldb_path) == 0) {
+            nldb = slurp(nldb_path, &nldb_sz);
+        }
     }
 
     ins_sz = ru32(smf + 0x10);
     if (0x14u + ins_sz > smf_sz) {
-        free(airdb); free(shipdb); free(vehdb);
+        free(airdb); free(shipdb); free(vehdb); free(weapdb); free(nldb);
         free(smf);
         set_err(err, err_size, "SMF embedded INS block exceeds chunk size");
         return -1;
@@ -284,7 +341,7 @@ int mission_load(const char *cmf_path, Mission *out, char *err, size_t err_size)
     tail = smf + 0x14u + ins_sz;
     tail_sz = smf_sz - (0x14u + ins_sz);
     if (tail_sz < 0x20) {
-        free(airdb); free(shipdb); free(vehdb);
+        free(airdb); free(shipdb); free(vehdb); free(weapdb); free(nldb);
         free(smf);
         return 0;
     }
@@ -338,10 +395,12 @@ int mission_load(const char *cmf_path, Mission *out, char *err, size_t err_size)
                 f->side = ru32(s + 32);
                 f->count = fsz;
                 f->route_idx = ru32(s + 40);
+                f->loadout_idx = ru32(s + 0x60);
                 ae = db_find(airdb, nair, f->fairdb_id);
                 if (ae) {
                     snprintf(f->name, sizeof f->name, "%s", ae->name);
                     snprintf(f->model, sizeof f->model, "%s", ae->model);
+                    populate_flight_loadout(f, ae->fnload_id, nldb, nldb_sz, weapdb, nweap);
                 } else {
                     snprintf(f->name, sizeof f->name, "Aircraft %u", f->fairdb_id);
                 }
@@ -463,6 +522,8 @@ int mission_load(const char *cmf_path, Mission *out, char *err, size_t err_size)
     free(airdb);
     free(shipdb);
     free(vehdb);
+    free(weapdb);
+    free(nldb);
     free(smf);
     return 0;
 }
