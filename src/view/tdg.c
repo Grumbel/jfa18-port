@@ -624,7 +624,7 @@ static int take_face_8000(Parse *p, uint32_t payload) {
    indexes section A. There is no section-D normal. A record with flag
    bit 0x20 would be skipped while bit 0 of the mode dword is set.
    None of these files set that bit, so the polygon is drawn. */
-static int take_face_f00(Parse *p, uint32_t payload) {
+static int take_face_f00(Parse *p, uint32_t payload, uint16_t kind) {
     uint32_t cnt, i, ai;
     uint8_t flags;
     float ar, ag, ab;
@@ -666,7 +666,13 @@ static int take_face_f00(Parse *p, uint32_t payload) {
             continue;
         }
         tmp[i].has_rgb = 1;
-        if (flags & 0x08) {
+        if (kind == 0x504) {
+            /* On 0x504, corner +2 is a section-D index, not a blend scalar. */
+            tmp[i].r = ar;
+            tmp[i].g = ag;
+            tmp[i].b = ab;
+            corner_set_d(p, &tmp[i], ru16(c + 2));
+        } else if (flags & 0x08) {
             tmp[i].r = s * ar;
             tmp[i].g = s * ag;
             tmp[i].b = s * ab;
@@ -682,7 +688,7 @@ static int take_face_f00(Parse *p, uint32_t payload) {
     }
     rc = place_corners(p, tmp, cnt);
     if (rc == 0) {
-        rc = add_face(p, 0xf00, 0xffff, -1, tmp, (uint16_t)cnt);
+        rc = add_face(p, kind, 0xffff, -1, tmp, (uint16_t)cnt);
     } else if (rc > 0) {
         rc = 0;
     }
@@ -821,8 +827,8 @@ static int walk(Parse *p, uint32_t start, int depth) {
             if (take_face_8001(p, payload)) {
                 return -1;
             }
-        } else if (typ == 0xf00) {
-            if (take_face_f00(p, payload)) {
+        } else if (typ == 0xf00 || typ == 0x504) {
+            if (take_face_f00(p, payload, (uint16_t)typ)) {
                 return -1;
             }
         }

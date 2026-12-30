@@ -48,7 +48,7 @@ typedef struct {
 struct GlView {
     GLuint program;
     GLint u_mode, u_center, u_yaw, u_pitch, u_scale, u_view, u_extent;
-    GLint u_tex, u_use_tex, u_obj_pos, u_obj_rot, u_fog_range;
+    GLint u_tex, u_use_tex, u_obj_pos, u_obj_rot, u_fog_range, u_alpha;
     GLuint vao, vbo;
     GLuint fbo, color, depth;
     int width, height;
@@ -154,6 +154,7 @@ static const char *FRAG_SRC =
     "uniform int u_use_tex;\n"
     "uniform int u_mode;\n"
     "uniform vec2 u_fog_range;\n"
+    "uniform float u_alpha;\n"
     "layout(location = 0) out vec4 frag;\n"
     "void main() {\n"
     "    if (u_mode == 3) {\n"
@@ -184,7 +185,7 @@ static const char *FRAG_SRC =
     "        float fog = clamp((v_dist - u_fog_range.x) / (u_fog_range.y - u_fog_range.x), 0.0, 1.0);\n"
     "        color = mix(color, vec3(0.76, 0.83, 0.92), fog * fog);\n"
     "    }\n"
-    "    frag = vec4(color, 1.0);\n"
+    "    frag = vec4(color, u_alpha);\n"
     "}\n";
 
 static GLuint compile_shader(GLenum type, const char *src, char *err, size_t err_size) {
@@ -391,8 +392,10 @@ GlView *gl_create(char *err, size_t err_size) {
     view->u_obj_pos = glGetUniformLocation(program, "u_obj_pos");
     view->u_obj_rot = glGetUniformLocation(program, "u_obj_rot");
     view->u_fog_range = glGetUniformLocation(program, "u_fog_range");
+    view->u_alpha = glGetUniformLocation(program, "u_alpha");
     glUseProgram(program);
     glUniform1i(view->u_tex, 0);
+    glUniform1f(view->u_alpha, 1.f);
 
     glGenVertexArrays(1, &view->vao);
     glGenBuffers(1, &view->vbo);
@@ -504,7 +507,7 @@ static void upload_mesh_buffers(const TdgMesh *mesh, const Image *textures,
         float fr = 70.f / 255.f, fg = 110.f / 255.f, fb = 150.f / 255.f;
         uint16_t k;
         if (face->count < 3) continue;
-        if (face->kind == 0x300 || face->kind == 0x301 || face->kind == 0xf00) {
+        if (face->kind == 0x300 || face->kind == 0x301 || face->kind == 0xf00 || face->kind == 0x504) {
             fr = 170.f / 255.f;
             fg = 90.f / 255.f;
             fb = 60.f / 255.f;
@@ -990,23 +993,45 @@ static void upload_picture_quad(GlView *view) {
 }
 
 static void draw_batches(const GlView *view, const Batch *batches, int nbatches, int which, int wire) {
-    int i;
-    for (i = 0; i < nbatches; i++) {
-        const Batch *batch = &batches[i];
-        if ((batch->kind == 0x8001 || batch->kind == 0x8000) && !(which & 1)) {
-            continue;
-        }
-        if ((batch->kind == 0x300 || batch->kind == 0x301 || batch->kind == 0xf00) &&
-            !(which & 2)) {
-            continue;
-        }
-        if (batch->tex && !wire) {
-            glUniform1i(view->u_use_tex, 1);
-            glBindTexture(GL_TEXTURE_2D, batch->tex);
+    int i, pass, has_glass = 0;
+    for (pass = 0; pass < 2; pass++) {
+        if (pass == 1) {
+            if (!has_glass || wire) break;
+            glEnable(GL_BLEND);
+            glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+            glDepthMask(GL_FALSE);
+            glUniform1f(view->u_alpha, 0.42f);
         } else {
-            glUniform1i(view->u_use_tex, 0);
+            glUniform1f(view->u_alpha, 1.f);
         }
-        glDrawArrays(GL_TRIANGLES, (GLint)batch->first, (GLsizei)batch->count);
+        for (i = 0; i < nbatches; i++) {
+            const Batch *batch = &batches[i];
+            if (batch->kind == 0x504) {
+                if (pass == 0) { has_glass = 1; continue; }
+                if (!(which & 2)) continue;
+            } else if (pass == 1) {
+                continue;
+            }
+            if ((batch->kind == 0x8001 || batch->kind == 0x8000) && !(which & 1)) {
+                continue;
+            }
+            if ((batch->kind == 0x300 || batch->kind == 0x301 || batch->kind == 0xf00) &&
+                !(which & 2)) {
+                continue;
+            }
+            if (batch->tex && !wire) {
+                glUniform1i(view->u_use_tex, 1);
+                glBindTexture(GL_TEXTURE_2D, batch->tex);
+            } else {
+                glUniform1i(view->u_use_tex, 0);
+            }
+            glDrawArrays(GL_TRIANGLES, (GLint)batch->first, (GLsizei)batch->count);
+        }
+        if (pass == 1) {
+            glUniform1f(view->u_alpha, 1.f);
+            glDepthMask(GL_TRUE);
+            glDisable(GL_BLEND);
+        }
     }
 }
 
