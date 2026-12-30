@@ -38,6 +38,7 @@ typedef struct {
 typedef struct {
     uint16_t v0, v1;
     uint8_t color_idx;
+    int8_t spin_idx;   /* -1 static, else index into TdgMesh.spinners */
     float r, g, b;
 } TdgLine;
 

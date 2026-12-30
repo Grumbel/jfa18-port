@@ -758,6 +758,7 @@ static int add_line(Parse *p, uint16_t v0, uint16_t v1, uint8_t color_idx) {
     l->v0 = p0;
     l->v1 = p1;
     l->color_idx = color_idx;
+    l->spin_idx = (int8_t)p->cur_spin;
     l->r = 0.7f;
     l->g = 0.7f;
     l->b = 0.7f;
