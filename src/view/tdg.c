@@ -72,6 +72,7 @@ typedef struct {
     uint32_t ndrecs;
     float *acolors; /* section A, three floats, loader expansion applied */
     uint32_t nacolors;
+    const int16_t *anim_state; /* optional 256-entry state (<0 = neutral) */
     uint32_t dropped;
     int failed;
 } Parse;
@@ -266,58 +267,74 @@ static int follow(Parse *p, uint32_t target, int depth) {
     return walk(p, target, depth + 1);
 }
 
-/* Rest matrix of a 0x40000 node (handler 0x5af920): the stored 3x3 hinge
-   frame S at +0x14 times Euler(a0, a1, a2). The u16 pairs at +0x08/+0x0a,
-   +0x0c/+0x0e, and +0x10/+0x12 are start/end angles (turns of 2pi/65536).
-   Mode bits 0x04/0x01/0x02 XOR delta with 0xffff0000 for symmetric travel
-   (e.g. +/-40 deg rudders, +/-45 deg ailerons on F18ED.3DG), whose neutral
-   flight position (state = 128) is 0 deg, leaving S unchanged. */
-static void rest_matrix(const uint8_t *payload, float m[9]) {
-    uint16_t mode = ru16(payload + 4);
-    double a[3];
-    int i, r, c;
+static void euler_from_u16(const uint16_t ang[3], double e[9]) {
+    const double turn = 6.28318530717958647692 / 65536.0;
+    double a0 = (double)ang[0] * turn;
+    double a1 = (double)ang[1] * turn;
+    double a2 = (double)ang[2] * turn;
+    double sP = sin(a2), cP = cos(a2);
+    double sQ = sin(a1), cQ = cos(a1);
+    double sR = sin(a0), cR = cos(a0);
+    e[0] = cP * cR + sR * sP * sQ;
+    e[1] = sR * sQ * cP - cR * sP;
+    e[2] = cQ * sR;
+    e[3] = cQ * sP;
+    e[4] = cQ * cP;
+    e[5] = -sQ;
+    e[6] = sP * sQ * cR - sR * cP;
+    e[7] = cR * cP * sQ + sR * sP;
+    e[8] = cQ * cR;
+}
+
+static void interp_angles(const uint8_t *payload, const int16_t *anim_state,
+                          uint16_t out[3]) {
     static const uint32_t offs[3] = {0x08u, 0x0cu, 0x10u};
     static const uint16_t mbits[3] = {0x04u, 0x01u, 0x02u};
-    const double turn = 6.28318530717958647692 / 65536.0;
+    uint16_t mode = ru16(payload + 4);
+    uint16_t slot = ru16(payload + 6);
+    float t = (anim_state && slot < 256u && anim_state[slot] >= 0)
+              ? (float)anim_state[slot] * (1.f / 255.f) : -1.f;
+    int i;
     for (i = 0; i < 3; i++) {
         uint16_t s = ru16(payload + offs[i]);
         uint16_t e = ru16(payload + offs[i] + 2u);
-        if ((mode & mbits[i]) && s != 0 && (uint16_t)(s + e) == 0u) {
-            a[i] = 0.0;
+        if (t >= 0.f) {
+            int32_t d = (int32_t)e - (int32_t)s;
+            if (mode & mbits[i]) {
+                d ^= (int32_t)0xffff0000u;
+            }
+            out[i] = (uint16_t)((int32_t)s + (int32_t)lrintf((float)d * t));
+        } else if ((mode & mbits[i]) && s != 0 && (uint16_t)(s + e) == 0u) {
+            out[i] = 0u;
         } else {
-            a[i] = (double)s * turn;
+            out[i] = s;
         }
     }
-    if (a[0] == 0.0 && a[1] == 0.0 && a[2] == 0.0) {
-        for (i = 0; i < 9; i++) {
-            m[i] = rf32(payload + 0x14u + (uint32_t)i * 4u);
-        }
+}
+
+/* Rest matrix of a 0x40000 node (handler 0x5af920): the stored 3x3 hinge
+   frame S at +0x14 times Euler(a0, a1, a2). When anim_state is NULL,
+   symmetric mode&7 pairs (e.g. +/-40 deg rudders, +/-45 deg ailerons)
+   are centered at 0 deg (neutral flight pose, state = 128). */
+static void rest_matrix(const uint8_t *payload, const int16_t *anim_state, float m[9]) {
+    uint16_t ang[3];
+    double e[9];
+    float s[9];
+    int i, r, c;
+    interp_angles(payload, anim_state, ang);
+    for (i = 0; i < 9; i++) {
+        s[i] = rf32(payload + 0x14u + (uint32_t)i * 4u);
+    }
+    if (ang[0] == 0 && ang[1] == 0 && ang[2] == 0) {
+        memcpy(m, s, sizeof s);
         return;
     }
-    {
-        double sP = sin(a[2]), cP = cos(a[2]);
-        double sQ = sin(a[1]), cQ = cos(a[1]);
-        double sR = sin(a[0]), cR = cos(a[0]);
-        double e[9];
-        float s[9];
-        e[0] = cP * cR + sR * sP * sQ;
-        e[1] = sR * sQ * cP - cR * sP;
-        e[2] = cQ * sR;
-        e[3] = cQ * sP;
-        e[4] = cQ * cP;
-        e[5] = -sQ;
-        e[6] = sP * sQ * cR - sR * cP;
-        e[7] = cR * cP * sQ + sR * sP;
-        e[8] = cQ * cR;
-        for (i = 0; i < 9; i++) {
-            s[i] = rf32(payload + 0x14u + (uint32_t)i * 4u);
-        }
-        for (r = 0; r < 3; r++) {
-            for (c = 0; c < 3; c++) {
-                m[r * 3 + c] = (float)(s[r * 3] * e[c] +
-                                       s[r * 3 + 1] * e[3 + c] +
-                                       s[r * 3 + 2] * e[6 + c]);
-            }
+    euler_from_u16(ang, e);
+    for (r = 0; r < 3; r++) {
+        for (c = 0; c < 3; c++) {
+            m[r * 3 + c] = (float)(s[r * 3] * e[c] +
+                                   s[r * 3 + 1] * e[3 + c] +
+                                   s[r * 3 + 2] * e[6 + c]);
         }
     }
 }
@@ -859,7 +876,7 @@ static int walk(Parse *p, uint32_t start, int depth) {
             uint16_t val = ru16(p->b + payload);
             if (p->nxform < 8 && piv < p->src_nverts) {
                 Xform *x = &p->xform[p->nxform++];
-                rest_matrix(p->b + payload, x->m);
+                rest_matrix(p->b + payload, p->anim_state, x->m);
                 x->x = p->verts[piv].x;
                 x->y = p->verts[piv].y;
                 x->z = p->verts[piv].z;
@@ -917,27 +934,46 @@ static int walk(Parse *p, uint32_t start, int depth) {
                 return -1;
             }
         } else if (typ == 0x20000) {
-            /* 0x20000 is a binary state switch: +4 u16 slot, +6 u16 invert (0x8000).
-               Default to rest/flight state (all slots = 0), skipping inverted
-               alternate branches (open gear doors, folded wings, missile flames). */
+            /* 0x20000 (0x5af2e0) is a binary state switch: +4 u16 slot,
+               +6 u16 invert (0x8000). Default to state=0 when anim_state==NULL. */
             uint16_t val = ru16(p->b + payload);
-            uint16_t sfl = ru16(p->b + payload + 6);
-            if (!(sfl & 0x8000u) && val && follow(p, resolve(p, payload, val), depth)) {
+            uint16_t slot = ru16(p->b + payload + 4) & 0x7fffu;
+            uint16_t inv = ru16(p->b + payload + 6) & 0x8000u;
+            int active = (p->anim_state && slot < 256u && p->anim_state[slot] >= 0)
+                         ? (p->anim_state[slot] != 0) : 0;
+            if (((!inv && !active) || (inv && active)) &&
+                val && follow(p, resolve(p, payload, val), depth)) {
                 return -1;
             }
         } else if (typ == 0x30000) {
-            /* Handler 0x5af460 places descendants at pivot + M * v. In neutral
-               flight pose (symmetric mode&7 pairs centered at 0 deg, one-sided
-               surfaces at start angle 0 deg), M is identity and only the pivot
-               translation moves tailhooks, stabilators, swing-wings and domes
-               from local hinge space to their airframe position. */
+            /* Handler 0x5af460 places descendants at pivot + M * v with optional
+               row scaling (flags & 0x38, float range at +0x14/+0x18). */
             int saved = p->nxform;
             uint16_t val = ru16(p->b + payload);
             uint16_t piv = ru16(p->b + payload + 2);
+            uint16_t mode = ru16(p->b + payload + 4);
+            uint16_t slot = ru16(p->b + payload + 6);
             if (p->nxform < 8 && piv < p->src_nverts) {
                 Xform *x = &p->xform[p->nxform++];
-                static const float ident[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
-                memcpy(x->m, ident, sizeof x->m);
+                uint16_t ang[3];
+                double e[9];
+                int k;
+                interp_angles(p->b + payload, p->anim_state, ang);
+                euler_from_u16(ang, e);
+                for (k = 0; k < 9; k++) x->m[k] = (float)e[k];
+                if (p->anim_state && slot < 256u && p->anim_state[slot] >= 0 && (mode & 0x38u)) {
+                    float t = (float)p->anim_state[slot] * (1.f / 255.f);
+                    float s0 = rf32(p->b + payload + 0x14u);
+                    float s1 = rf32(p->b + payload + 0x18u);
+                    float sc = s0 + t * (s1 - s0);
+                    if (sc != 0.f) {
+                        uint16_t sm = mode & 0x38u;
+                        int row = (sm == 0x10u) ? 1 : (sm == 0x20u) ? 2 : 0;
+                        x->m[row * 3 + 0] *= sc;
+                        x->m[row * 3 + 1] *= sc;
+                        x->m[row * 3 + 2] *= sc;
+                    }
+                }
                 x->x = p->verts[piv].x;
                 x->y = p->verts[piv].y;
                 x->z = p->verts[piv].z;
@@ -960,6 +996,11 @@ static int walk(Parse *p, uint32_t start, int depth) {
 }
 
 int tdg_load(const uint8_t *bytes, size_t size, TdgMesh *mesh, char *err, size_t err_size) {
+    return tdg_load_state(bytes, size, NULL, mesh, err, err_size);
+}
+
+int tdg_load_state(const uint8_t *bytes, size_t size, const int16_t *anim_state,
+                   TdgMesh *mesh, char *err, size_t err_size) {
     Parse parse;
     uint32_t at, ntex, nverts, i, table_count = 0;
     uint32_t nnormals = 0, ndrecs = 0, nseca = 0;
@@ -1136,6 +1177,7 @@ int tdg_load(const uint8_t *bytes, size_t size, TdgMesh *mesh, char *err, size_t
     memset(&parse, 0, sizeof parse);
     parse.b = bytes;
     parse.n = size;
+    parse.anim_state = anim_state;
     parse.stored = stored;
     parse.table = table;
     parse.ntable = table_count;

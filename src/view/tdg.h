@@ -76,6 +76,10 @@ typedef struct {
 
 /* Returns 0 on success. On failure err receives a short reason. */
 int tdg_load(const uint8_t *bytes, size_t size, TdgMesh *mesh, char *err, size_t err_size);
+/* Loads a .3dg with an optional 256-entry anim_state array matching
+   draw_ctx+0x108 (0..255 explicit, <0 leaves that slot at neutral pose). */
+int tdg_load_state(const uint8_t *bytes, size_t size, const int16_t *anim_state,
+                   TdgMesh *mesh, char *err, size_t err_size);
 /* Applies a 256-entry RGB palette (OBJPAL.PCX) to 0x300/0x301 plain faces. */
 void tdg_apply_palette(TdgMesh *mesh, const uint8_t pal[768]);
 void tdg_free(TdgMesh *mesh);

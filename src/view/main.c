@@ -314,6 +314,7 @@ static void usage(void) {
             "  --time SEC      Advance mission playback to SEC seconds\n"
             "  --chase         Lock camera behind focused flight/ship heading\n"
             "  --loadout FILE  Attach .LOT weapon stores to standalone aircraft .3dg\n"
+            "  --state S=V     Set .3dg anim_state slot S (0..255) to V (0..255)\n"
             "  --wire          Draw edges\n"
             "  --faces 1|2|3   1 textured faces, 2 plain faces, 3 both (default)\n"
             "  --check         Parse every .3dg in a directory and report mismatches\n"
@@ -335,6 +336,9 @@ typedef struct {
     int is_terrain;
     char title[256];
 } View;
+
+static int16_t g_anim_state[256];
+static int g_has_anim_state = 0;
 
 static void view_clear(View *v) {
     uint32_t i;
@@ -435,7 +439,8 @@ static int view_load(View *v, const char *path, int rx, int ry, int has_region, 
         snprintf(v->title, sizeof v->title, "%s  %dx%d", base, v->picture.w, v->picture.h);
     } else {
         uint32_t n8 = 0, n3 = 0, i;
-        if (tdg_load((uint8_t *)bytes, sz, &v->mesh, err, sizeof err)) {
+        if (tdg_load_state((uint8_t *)bytes, sz, g_has_anim_state ? g_anim_state : NULL,
+                           &v->mesh, err, sizeof err)) {
             fprintf(stderr, "%s: %s\n", base, err);
             free(bytes);
             return -1;
@@ -685,6 +690,18 @@ int main(int argc, char **argv) {
             chase = 1;
         } else if (!strcmp(argv[i], "--loadout") && i + 1 < argc) {
             loadout = argv[++i];
+        } else if (!strcmp(argv[i], "--state") && i + 1 < argc) {
+            int s = 0, val = 0;
+            if (sscanf(argv[++i], "%d=%d", &s, &val) != 2 || s < 0 || s > 255 || val < 0 || val > 255) {
+                fprintf(stderr, "--state must be SLOT=VAL with SLOT,VAL in 0..255\n");
+                return 1;
+            }
+            if (!g_has_anim_state) {
+                int k;
+                for (k = 0; k < 256; k++) g_anim_state[k] = -1;
+                g_has_anim_state = 1;
+            }
+            g_anim_state[s] = (int16_t)val;
         } else if (!strcmp(argv[i], "--wire")) {
             wire = 1;
         } else if (!strcmp(argv[i], "--faces") && i + 1 < argc) {
