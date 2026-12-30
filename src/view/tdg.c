@@ -266,37 +266,58 @@ static int follow(Parse *p, uint32_t target, int depth) {
     return walk(p, target, depth + 1);
 }
 
-/* Rest matrix of a 0x40000 node: the stored 3x3 times Euler(base angles).
-   Angles are u16 turns of 2π/65536, the double at 0x5f84c0. The product
-   matches 0x5c7100: row r of S times column c of E. Angle 0 leaves S. */
+/* Rest matrix of a 0x40000 node (handler 0x5af920): the stored 3x3 hinge
+   frame S at +0x14 times Euler(a0, a1, a2). The u16 pairs at +0x08/+0x0a,
+   +0x0c/+0x0e, and +0x10/+0x12 are start/end angles (turns of 2pi/65536).
+   Mode bits 0x04/0x01/0x02 XOR delta with 0xffff0000 for symmetric travel
+   (e.g. +/-40 deg rudders, +/-45 deg ailerons on F18ED.3DG), whose neutral
+   flight position (state = 128) is 0 deg, leaving S unchanged. */
 static void rest_matrix(const uint8_t *payload, float m[9]) {
+    uint16_t mode = ru16(payload + 4);
+    double a[3];
+    int i, r, c;
+    static const uint32_t offs[3] = {0x08u, 0x0cu, 0x10u};
+    static const uint16_t mbits[3] = {0x04u, 0x01u, 0x02u};
     const double turn = 6.28318530717958647692 / 65536.0;
-    double a0 = (double)ru16(payload + 8) * turn;
-    double a1 = (double)ru16(payload + 0x0c) * turn;
-    double a2 = (double)ru16(payload + 0x10) * turn;
-    double sP = sin(a2), cP = cos(a2);
-    double sQ = sin(a1), cQ = cos(a1);
-    double sR = sin(a0), cR = cos(a0);
-    double e[9];
-    float s[9];
-    int r, c, i;
-    e[0] = cP * cR + sR * sP * sQ;
-    e[1] = sR * sQ * cP - cR * sP;
-    e[2] = cQ * sR;
-    e[3] = cQ * sP;
-    e[4] = cQ * cP;
-    e[5] = -sQ;
-    e[6] = sP * sQ * cR - sR * cP;
-    e[7] = cR * cP * sQ + sR * sP;
-    e[8] = cQ * cR;
-    for (i = 0; i < 9; i++) {
-        s[i] = rf32(payload + 0x14 + (uint32_t)i * 4u);
+    for (i = 0; i < 3; i++) {
+        uint16_t s = ru16(payload + offs[i]);
+        uint16_t e = ru16(payload + offs[i] + 2u);
+        if ((mode & mbits[i]) && s != 0 && (uint16_t)(s + e) == 0u) {
+            a[i] = 0.0;
+        } else {
+            a[i] = (double)s * turn;
+        }
     }
-    for (r = 0; r < 3; r++) {
-        for (c = 0; c < 3; c++) {
-            m[r * 3 + c] = (float)(s[r * 3] * e[c] +
-                                   s[r * 3 + 1] * e[3 + c] +
-                                   s[r * 3 + 2] * e[6 + c]);
+    if (a[0] == 0.0 && a[1] == 0.0 && a[2] == 0.0) {
+        for (i = 0; i < 9; i++) {
+            m[i] = rf32(payload + 0x14u + (uint32_t)i * 4u);
+        }
+        return;
+    }
+    {
+        double sP = sin(a[2]), cP = cos(a[2]);
+        double sQ = sin(a[1]), cQ = cos(a[1]);
+        double sR = sin(a[0]), cR = cos(a[0]);
+        double e[9];
+        float s[9];
+        e[0] = cP * cR + sR * sP * sQ;
+        e[1] = sR * sQ * cP - cR * sP;
+        e[2] = cQ * sR;
+        e[3] = cQ * sP;
+        e[4] = cQ * cP;
+        e[5] = -sQ;
+        e[6] = sP * sQ * cR - sR * cP;
+        e[7] = cR * cP * sQ + sR * sP;
+        e[8] = cQ * cR;
+        for (i = 0; i < 9; i++) {
+            s[i] = rf32(payload + 0x14u + (uint32_t)i * 4u);
+        }
+        for (r = 0; r < 3; r++) {
+            for (c = 0; c < 3; c++) {
+                m[r * 3 + c] = (float)(s[r * 3] * e[c] +
+                                       s[r * 3 + 1] * e[3 + c] +
+                                       s[r * 3 + 2] * e[6 + c]);
+            }
         }
     }
 }
@@ -904,8 +925,29 @@ static int walk(Parse *p, uint32_t start, int depth) {
             if (!(sfl & 0x8000u) && val && follow(p, resolve(p, payload, val), depth)) {
                 return -1;
             }
-        } else if (typ == 0x30000 ||
-                   typ == 0x80000 || typ == 0x60000 ||
+        } else if (typ == 0x30000) {
+            /* Handler 0x5af460 places descendants at pivot + M * v. In neutral
+               flight pose (symmetric mode&7 pairs centered at 0 deg, one-sided
+               surfaces at start angle 0 deg), M is identity and only the pivot
+               translation moves tailhooks, stabilators, swing-wings and domes
+               from local hinge space to their airframe position. */
+            int saved = p->nxform;
+            uint16_t val = ru16(p->b + payload);
+            uint16_t piv = ru16(p->b + payload + 2);
+            if (p->nxform < 8 && piv < p->src_nverts) {
+                Xform *x = &p->xform[p->nxform++];
+                static const float ident[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
+                memcpy(x->m, ident, sizeof x->m);
+                x->x = p->verts[piv].x;
+                x->y = p->verts[piv].y;
+                x->z = p->verts[piv].z;
+            }
+            if (val && follow(p, resolve(p, payload, val), depth)) {
+                p->nxform = saved;
+                return -1;
+            }
+            p->nxform = saved;
+        } else if (typ == 0x80000 || typ == 0x60000 ||
                    typ == 0xd0000 || typ == 0xf0000) {
             uint16_t val = ru16(p->b + payload);
             if (val && follow(p, resolve(p, payload, val), depth)) {
