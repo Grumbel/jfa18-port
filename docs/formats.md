@@ -127,7 +127,7 @@ Each 8-byte cell:
 | Offset | Type | Meaning |
 | --- | --- | --- |
 | `+0x00` | `u8` | Surface/orientation flags (low bits `0..2`, high nibble e.g. `0x20` water, `0x50` land, `0xa0` coast/slope) |
-| `+0x01` | `u8` | Shade / lighting / attribute byte (`0xae..0xff`, mostly `0xe0` over flat ocean) |
+| `+0x01` | `u8` | Baked directional slope shade (`0xab..0xff`; `0xe0` flat/ocean, `0xc0` shadowed slopes, `0xff` sunlit slopes) |
 | `+0x02` | `i16` | Elevation in terrain units (`0` at sea level, max ~`1069`) |
 | `+0x04` | `u16` | Tile index into `NCAPE.TIL` (`0..1023`, 904 max used in North Cape) |
 | `+0x06` | `u16` | Local maximum elevation (`>= +0x02` everywhere, max ~`1079`, used for culling/bounds) |
@@ -168,10 +168,22 @@ In `C4U` (`2880/4 = 720`), block column 8 has 40 valid pixels and 46 zero
 padding pixels. In `C2U` (`2880/2 = 1440`), block column 16 has 80 valid
 pixels and 6 zero padding pixels.
 
-### Terrain palettes (`Ncape/*.PCX`)
+### Terrain palettes & sky backdrops (`Ncape/*.PCX`)
 
-8-bit PCX files storing color lookup tables and sky gradients:
-`LANDPAL.PCX`, `FIREPAL.PCX`, `SKYPAL.PCX`, `OVERCAST.PCX`, `STORMY.PCX`.
+8-bit PCX files storing terrain color lookup tables and sky backdrops:
+`LANDPAL.PCX` (128×128 terrain palette), `FIREPAL.PCX`, and 800×600
+weather/time-of-day sky gradient images (`SKYPAL.PCX`, `OVERCAST.PCX`,
+`STORMY.PCX`).
+
+### Virtual cockpit layouts (`Data/VITPIT*.DAT`, `Data/VFRAME*.DAT`)
+
+Plain CRLF text files placing the 3D cockpit MPD screens and clickable
+controls in F18 world units:
+
+* `MPD <idx>: UL (x,y,z) LR (x,y,z)` — upper-left and lower-right corners
+  of each multi-purpose display quad.
+* `Button var <id> Center (x,y,z) Radius <r> States <s0 s1 ...>` —
+  interactive cockpit button/switch sphere and valid state indices.
 
 ### World builder metadata (`NCAPE.WBD`, 5,399 B)
 

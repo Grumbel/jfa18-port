@@ -182,8 +182,10 @@ static const char *FRAG_SRC =
     "    if (u_use_tex != 0 && tex.a < 0.5) discard;\n"
     "    vec3 color = (u_use_tex != 0 ? tex.rgb : v_color) * shade;\n"
     "    if (u_mode == 2 && u_fog_range.y > u_fog_range.x) {\n"
-    "        float fog = clamp((v_dist - u_fog_range.x) / (u_fog_range.y - u_fog_range.x), 0.0, 1.0);\n"
-    "        color = mix(color, vec3(0.76, 0.83, 0.92), fog * fog);\n"
+    "        float fd = max(0.0, v_dist - u_fog_range.x);\n"
+    "        float fs = max(1.0, u_fog_range.y - u_fog_range.x);\n"
+    "        float fog = clamp(1.0 - exp(-pow(fd / fs, 1.25) * 3.2), 0.0, 1.0);\n"
+    "        color = mix(color, vec3(0.76, 0.83, 0.92), fog);\n"
     "    }\n"
     "    frag = vec4(color, u_alpha);\n"
     "}\n";
@@ -1129,7 +1131,7 @@ static void draw_terrain_scene(GlView *view, float cx, float cy, float cz,
                                float cam_d, float yaw, float pitch, int which, int wire) {
     static const float IDENT[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
     float far_fog = fmaxf(view->terrain_span * 0.48f, 16000.f);
-    float near_fog = far_fog * 0.25f;
+    float near_fog = far_fog * 0.12f;
     float ocean_span = fmaxf(far_fog * 6.f, cam_d * 8.f);
     int i;
     if (!wire) {
@@ -1191,7 +1193,7 @@ static void draw_terrain_scene(GlView *view, float cx, float cy, float cz,
         }
         if (gm->pvao && gm->npverts > 0 && !wire) {
             glUniform1i(view->u_use_tex, 0);
-            glPointSize(2.f);
+            glPointSize(1.5f);
             glBindVertexArray(gm->pvao);
             glDrawArrays(GL_POINTS, 0, gm->npverts);
         }
