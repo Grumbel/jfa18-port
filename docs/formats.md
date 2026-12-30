@@ -397,14 +397,25 @@ F-15E entries whose `.3dg` files are not shipped (e.g. `f111b.3dg`,
 
 ## Object sidecars (`Ncape/OBJECTS/`)
 
-* **`.WAK`** (24 files, 252 B): ship wake emitters. `u32 count` (`4` on
-  `CARGO.WAK`, `6` on `KUZ06.WAK`) followed by float emitter coordinates
-  and parameters (248 bytes).
-* **`.SPN`** (10 files): sub-part `.3dg` spawn list (landing gear, flaps,
-  etc.). Repeated `(u32 len, char name[len])`, e.g. `F18ED.SPN` lists
-  `F18efgr4.3dg` and `F18egr03.3dg`.
-* **`.TWP`** (4 files, 16 B): four `u32` IDs for carrier deck/tower
-  points (`NITB5.TWP`: `0x58e..0x591`).
+* **`.WAK`** (24 files, 252 B): ship wake emitters. `u32 count` (`1..6`,
+  e.g. `1` on `FERRY01.WAK`, `4` on `CARGO.WAK`, `5` on `ICEBRK1.WAK`,
+  `6` on `KUZ06.WAK`) followed by `count * 3 + 2` non-zero `f32` values
+  (`count` 3-float hull/wake emitter stations plus 2 trailing floats,
+  zero-padded to 252 bytes).
+* **`.SPN`** (10 files): sub-part `.3dg` spawn list (landing gear,
+  break-apart fuselage chunks, default pylon stores). Repeated
+  `(u32 len, char name[len])` where `len` includes the trailing NUL and
+  `0` marks an empty slot; e.g. `F18ED.SPN` lists `F18efgr4.3dg` (nose
+  gear) and `F18egr03.3dg` (main gear), while `F15E*.SPN` list fuselage
+  chunks and stores (`waim120b.3dg`, `wgbu12d.3dg`, `wsidewb.3dg`,
+  `wfuelb.3dg`).
+* **`.TWP`** (4 files, 16 B): four `u32` vertex indices into the
+  companion carrier `.3dg` marking the four **arresting wires** along
+  the angled landing deck. Verified on `NITB5.TWP` (`1422..1425`):
+  `(-0.37, 11.19, 62.58)`, `(-1.33, 11.19, 55.69)`,
+  `(-2.30, 11.19, 48.79)`, `(-3.27, 11.19, 41.89)` — all at exact deck
+  height `y = 11.19`, spaced `6.96` world units (`40.0` ft) apart along
+  an `8°` angled deck.
 * **`.FLT`** (12 files): standard MultiGen OpenFlight (`db`) files
   (source models left in the tree; runtime loads `.3DG`).
 * **`.VUE`** (2 files): legacy F-15 view/camera metadata (`F15CB.VUE`,
@@ -423,8 +434,14 @@ F-15E entries whose `.3dg` files are not shipped (e.g. `f111b.3dg`,
 * **`Data/*.IFR`**, **`Resource/*.IFR`** (2 files): `ifpr` DirectInput /
   Immersion Force Feedback effect presets (GUID-keyed periodic/buffet
   effects).
-* **`Data/*.LOT`**, **`Resource/*.LOT`** (26 files, 920 B): Instant
-  Action loadout/mission presets.
+* **`Data/*.LOT`**, **`Resource/*.LOT`** (26 files, 920 B): F/A-18E/F
+  weapons loadout templates (verified on `IA0.LOT`..`IA5.LOT` against
+  `FWEAPDB.DAT`): `+0x00 u32 flags (0)`, `+0x04 u32 fuel_lbs`
+  (`14400`/`12000`/`8000`/`7200`), `+0x08 u32 = 0`, `+0x0c` 13 ×
+  `(u32 fweapdb_id, u32 count)` hardpoint slots (stations `0..10`
+  wingtip/wing/fuselage/centerline, `11` = AN/ALE-47 chaff/flare,
+  `12` = PGU-28 20 mm gun), and `+0x84` ASCII loadout label
+  (e.g. `"IA 0"`, `"IA 1"`, `"IA 2"`).
 * **`Data/VEH.TXT`**, **`Data/WEP.TXT`**: CRLF text catalogs listing
   display name, encyclopedia `.txt` filename, and `.3dg` model name.
 * **`Data/VFRAME*.DAT`**, **`Data/VITPIT*.DAT`**: CRLF text describing
