@@ -350,6 +350,41 @@ int mission_load(const char *cmf_path, Mission *out, char *err, size_t err_size)
     out->max_x = (float)ru32(tail + 0x10) * UNITS_PER_FOOT;
     out->max_z = (float)ru32(tail + 0x14) * UNITS_PER_FOOT;
 
+    /* Locate environment block (time-of-day HH:MM at +0x90, weather 0..4 at +0x94).
+       62 campaign missions insert an extra block before tail; find (0x47fd17, 0x47fd17)
+       which marks tail+0x18 across all 148 .CMF files. */
+    {
+        const uint8_t *env_tail = NULL;
+        size_t env_avail = 0;
+        if (tail_sz >= 0x9c &&
+            ru32(tail + 0x18) == 0x0047fd17u && ru32(tail + 0x1c) == 0x0047fd17u) {
+            env_tail = tail;
+            env_avail = tail_sz;
+        } else {
+            size_t s;
+            for (s = 0x18; s + 8 <= smf_sz; s += 4) {
+                if (ru32(smf + s) == 0x0047fd17u && ru32(smf + s + 4) == 0x0047fd17u) {
+                    env_tail = smf + s - 0x18;
+                    env_avail = smf_sz - (s - 0x18);
+                    break;
+                }
+            }
+        }
+        if (env_tail && env_avail >= 0x9c) {
+            uint32_t tod = ru32(env_tail + 0x90);
+            uint32_t wx = ru32(env_tail + 0x94);
+            int hh = (int)((tod >> 8) & 0xffu);
+            int mm = (int)(tod & 0xffu);
+            if (hh < 24 && mm < 60 && wx <= 4u) {
+                out->has_env = 1;
+                out->time_hour = hh;
+                out->time_min = mm;
+                out->weather = (int)wx;
+                out->weather_param = ru32(env_tail + 0x98);
+            }
+        }
+    }
+
     /* Locate the aircraft array (u32 n_ac + n_ac * 156B slots). */
     for (o = 0x80; o + 200 <= tail_sz && o < 0x1800; o++) {
         uint32_t cand = ru32(tail + o);

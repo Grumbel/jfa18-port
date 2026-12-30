@@ -29,6 +29,8 @@ void gl_set_terrain(GlView *view, const TerrainPatch *terrain, const WorldScene 
 void gl_update_instances(GlView *view, const WorldScene *world);
 /* Sets simulation time (seconds) for continuous 0x30000 spinners. */
 void gl_set_sim_time(GlView *view, float sim_time_sec);
+/* Sets mission time-of-day (HH:MM) and weather (0 clear .. 4 storm) for sky/fog/lighting. */
+void gl_set_atmosphere(GlView *view, int has_env, int hour, int min, int weather);
 void gl_set_focus(GlView *view, float x, float y, float z, float extent);
 void gl_set_image(GlView *view, const Image *image);
 

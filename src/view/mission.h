@@ -60,6 +60,11 @@ typedef struct {
     int nwaypoints;
     uint8_t *ins_blob; /* embedded SMF ground instance stream */
     size_t ins_size;
+    int has_env;
+    int time_hour;
+    int time_min;
+    int weather;      /* 0 clear, 1 fair, 2 overcast, 3 foul, 4 heavy */
+    uint32_t weather_param;
     int nplugins;
     int n_ins;
 } Mission;

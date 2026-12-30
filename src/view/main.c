@@ -372,9 +372,15 @@ static int view_load(View *v, const char *path, int rx, int ry, int has_region, 
             fprintf(stderr, "%s: %s\n", base, err);
             return -1;
         }
-        printf("%s  \"%s\"  %d flights  %d units  %d wps  %d plugins  %d ins\n",
+        static const char *const WX_NAMES[5] = {"Clear", "Fair", "Overcast", "Foul", "Storm"};
+        printf("%s  \"%s\"  %d flights  %d units  %d wps  %d plugins  %d ins",
                base, v->mission.title, v->mission.nflights, v->mission.nunits,
                v->mission.nwaypoints, v->mission.nplugins, v->mission.n_ins);
+        if (v->mission.has_env) {
+            printf("  %02d:%02d %s", v->mission.time_hour, v->mission.time_min,
+                   WX_NAMES[v->mission.weather >= 0 && v->mission.weather <= 4 ? v->mission.weather : 0]);
+        }
+        printf("\n");
         for (i = 0; i < v->mission.nflights; i++) {
             const MissionFlight *f = &v->mission.flights[i];
             printf("  [%2d] %ux %-22s (%-12s) side=%u wp=%u..+%u alt=%uft spd=%ukts%s%s\n",
@@ -732,6 +738,8 @@ static void upload_view(GlView *gl, const View *view) {
     if (view->is_picture) {
         gl_set_image(gl, &view->picture);
     } else if (view->is_terrain) {
+        gl_set_atmosphere(gl, view->mission.has_env, view->mission.time_hour,
+                          view->mission.time_min, view->mission.weather);
         gl_set_terrain(gl, &view->terrain, &view->world);
     } else {
         gl_set_mesh(gl, &view->mesh, view->textures);

@@ -304,8 +304,12 @@ Known `.CMF` chunk IDs (all verified with PKWARE DCL `explode` on
   * `+0x10`: `u32 ins_block_size` (length of embedded mission object block)
   * `+0x14`: `u32 header_tail` (`4`), followed at `+0x18` by `ins_block_size` bytes of length-prefixed instance records (same layout as `NCAPE.INS`)
   * After `ins_block`:
-    * Map bounding box (`+0x08..+0x1f`): 6 × `u32` in **feet** (`min_x, min_z, max_x, max_z, world_max_x, world_max_z`; default `0x47fd17` = 4,717,847 ft)
-    * Briefing text/header (variable length, followed by `u32 n_aircraft`)
+    * Map bounding box (`tail+0x08..+0x1f`): 6 × `u32` in **feet** (`min_x, min_z, max_x, max_z, world_max_x, world_max_z`; default `0x47fd17` = 4,717,847 ft). Note: 62 campaign missions insert an extra block before `tail`; searching for the `(0x47fd17, 0x47fd17)` pair locates `tail+0x18` reliably across all **148/148** `.CMF` files.
+    * Briefing text/header, including environment fields (verified **148/148** `.CMF` files):
+      * `tail+0x90`: `u16` start time as `(hour << 8) | minute` (`u8 minute` 0..59 at `+0x90`, `u8 hour` 0..23 at `+0x91`; e.g. `0x0c05` = `12:05`, `0x021e` = `02:30`, `0x172d` = `23:45`)
+      * `tail+0x94`: `u32` weather preset (`0` = Clear, `1` = Fair/Scattered, `2` = Overcast, `3` = Foul, `4` = Heavy/Storm)
+      * `tail+0x98`: `u32` cloud/wind/visibility parameter (`0..8`)
+    * Followed by `u32 n_aircraft`
     * **Aircraft array** (`n_aircraft` × `156`-byte slots, verified on `INSTANT2.CMF`, `Sink Rebel Destroyer.cmf`, `Iron Hand.cmf`, `Alpha Strike.cmf`, and `1A01AE.CMF`):
       * `+0x04`: `u32 altitude_ft`
       * `+0x10`: `u32 speed_kts` (e.g. `450` fighters, `300` Bear, `250` E-2C, `200` A-50U, `0` deck/parked)

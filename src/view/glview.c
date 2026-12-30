@@ -53,6 +53,7 @@ struct GlView {
     GLuint program;
     GLint u_mode, u_center, u_yaw, u_pitch, u_roll, u_scale, u_view, u_extent;
     GLint u_tex, u_use_tex, u_obj_pos, u_obj_rot, u_fog_range, u_alpha;
+    GLint u_sky_horizon, u_sky_zenith, u_light_dir, u_light_params;
     GLuint vao, vbo;
     GLuint fbo, color, depth;
     int width, height;
@@ -88,6 +89,11 @@ struct GlView {
     TdgSpinner spinners[8];
     int nspinners;
     float sim_time;
+    float sky_horizon[3];
+    float sky_zenith[3];
+    float light_dir[3];
+    float ocean_rgb[3];
+    float ambient, diffuse, fog_mul;
 };
 
 static void set_err(char *err, size_t n, const char *msg) {
@@ -186,6 +192,10 @@ static const char *FRAG_SRC =
     "uniform float u_roll;\n"
     "uniform vec2 u_view;\n"
     "uniform float u_alpha;\n"
+    "uniform vec3 u_sky_horizon;\n"
+    "uniform vec3 u_sky_zenith;\n"
+    "uniform vec3 u_light_dir;\n"
+    "uniform vec2 u_light_params;\n"
     "layout(location = 0) out vec4 frag;\n"
     "void main() {\n"
     "    if (u_mode == 3) {\n"
@@ -193,9 +203,7 @@ static const char *FRAG_SRC =
     "        float ny = v_uv.y * 2.0 - 1.0;\n"
     "        float ndc_y = (u_roll != 0.0) ? (-nx * sin(u_roll) + ny * cos(u_roll)) : ny;\n"
     "        float t = clamp((ndc_y - u_fog_range.x) / max(0.05, 1.0 - u_fog_range.x), 0.0, 1.0);\n"
-    "        vec3 horizon = vec3(0.76, 0.83, 0.92);\n"
-    "        vec3 zenith  = vec3(0.32, 0.46, 0.82);\n"
-    "        vec3 col = mix(horizon, zenith, pow(t, 0.6));\n"
+    "        vec3 col = mix(u_sky_horizon, u_sky_zenith, pow(t, 0.6));\n"
     "        frag = vec4(col, 1.0);\n"
     "        return;\n"
     "    }\n"
@@ -213,8 +221,10 @@ static const char *FRAG_SRC =
     "    float shade = 0.7;\n"
     "    if (len > 1e-8) {\n"
     "        vec3 n = v_n / len;\n"
-    "        vec3 light = normalize(vec3(0.4, 0.8, 0.45));\n"
-    "        shade = (u_mode == 2 ? 0.52 : 0.35) + (u_mode == 2 ? 0.68 : 0.65) * abs(dot(n, light));\n"
+    "        vec3 light = normalize(u_light_dir);\n"
+    "        float amb = (u_mode == 2) ? u_light_params.x : 0.35;\n"
+    "        float dif = (u_mode == 2) ? u_light_params.y : 0.65;\n"
+    "        shade = amb + dif * abs(dot(n, light));\n"
     "    }\n"
     "    if (u_use_tex != 0 && tex.a < 0.5) discard;\n"
     "    vec3 color = (u_use_tex != 0 ? tex.rgb : v_color) * shade;\n"
@@ -222,7 +232,7 @@ static const char *FRAG_SRC =
     "        float fd = max(0.0, v_dist - u_fog_range.x);\n"
     "        float fs = max(1.0, u_fog_range.y - u_fog_range.x);\n"
     "        float fog = clamp(1.0 - exp(-pow(fd / fs, 1.25) * 3.2), 0.0, 1.0);\n"
-    "        color = mix(color, vec3(0.76, 0.83, 0.92), fog);\n"
+    "        color = mix(color, u_sky_horizon, fog);\n"
     "    }\n"
     "    frag = vec4(color, u_alpha);\n"
     "}\n";
@@ -433,9 +443,14 @@ GlView *gl_create(char *err, size_t err_size) {
     view->u_obj_rot = glGetUniformLocation(program, "u_obj_rot");
     view->u_fog_range = glGetUniformLocation(program, "u_fog_range");
     view->u_alpha = glGetUniformLocation(program, "u_alpha");
+    view->u_sky_horizon = glGetUniformLocation(program, "u_sky_horizon");
+    view->u_sky_zenith = glGetUniformLocation(program, "u_sky_zenith");
+    view->u_light_dir = glGetUniformLocation(program, "u_light_dir");
+    view->u_light_params = glGetUniformLocation(program, "u_light_params");
     glUseProgram(program);
     glUniform1i(view->u_tex, 0);
     glUniform1f(view->u_alpha, 1.f);
+    gl_set_atmosphere(view, 0, 12, 0, 0);
 
     glGenVertexArrays(1, &view->vao);
     glGenBuffers(1, &view->vbo);
@@ -1047,6 +1062,104 @@ void gl_set_sim_time(GlView *view, float sim_time_sec) {
     if (view) view->sim_time = sim_time_sec;
 }
 
+static float clamp01(float x) {
+    return x < 0.f ? 0.f : (x > 1.f ? 1.f : x);
+}
+
+static float lerpf(float a, float b, float t) {
+    return a + (b - a) * t;
+}
+
+void gl_set_atmosphere(GlView *view, int has_env, int hour, int min, int weather) {
+    /* Default crisp Arctic daylight (matches standalone terrain preview). */
+    float hr[3] = {0.76f, 0.83f, 0.92f};
+    float zn[3] = {0.32f, 0.46f, 0.82f};
+    float oc[3] = {18.f / 255.f, 24.f / 255.f, 36.f / 255.f};
+    float ld[3] = {0.4f, 0.8f, 0.45f};
+    float amb = 0.52f, dif = 0.68f, fog_mul = 1.0f;
+    int k;
+    if (!view) return;
+    if (has_env) {
+        const float pi = 3.14159265358979323846f;
+        float tod = (float)hour + (float)min / 60.f;
+        float ang = (tod - 6.f) / 12.f * pi;
+        float elev = sinf(ang); /* -1 midnight .. 0 dawn/dusk .. +1 noon */
+        float az = cosf(ang);
+        /* Smooth day/twilight/night weights. */
+        float day = clamp01((elev + 0.08f) / 0.42f);
+        float twi = clamp01(1.f - fabsf(elev) / 0.28f) * (1.f - day * 0.65f);
+        /* Night palette (deep Arctic indigo, moonlit contrast) */
+        const float n_hr[3] = {0.10f, 0.13f, 0.22f};
+        const float n_zn[3] = {0.03f, 0.05f, 0.11f};
+        /* Dawn/dusk golden-peach horizon, steel-blue zenith */
+        const float t_hr[3] = {0.88f, 0.55f, 0.36f};
+        const float t_zn[3] = {0.20f, 0.24f, 0.48f};
+        /* Clear midday sky */
+        const float d_hr[3] = {0.76f, 0.83f, 0.92f};
+        const float d_zn[3] = {0.32f, 0.46f, 0.82f};
+        for (k = 0; k < 3; k++) {
+            hr[k] = lerpf(n_hr[k], d_hr[k], day);
+            zn[k] = lerpf(n_zn[k], d_zn[k], day);
+            hr[k] = lerpf(hr[k], t_hr[k], twi * 0.78f);
+            zn[k] = lerpf(zn[k], t_zn[k], twi * 0.55f);
+        }
+        ld[0] = az * 0.85f;
+        ld[1] = fmaxf(0.18f, elev > 0.f ? elev : 0.45f);
+        ld[2] = 0.42f;
+        amb = lerpf(0.24f, 0.52f, day) + twi * 0.06f;
+        dif = lerpf(0.26f, 0.68f, day) + twi * 0.14f;
+
+        /* Apply SMF weather preset (0 clear, 1 fair, 2 overcast, 3 foul, 4 storm). */
+        if (weather == 1) {
+            fog_mul = 0.90f;
+            for (k = 0; k < 3; k++) {
+                float lum = hr[0] * 0.3f + hr[1] * 0.59f + hr[2] * 0.11f;
+                hr[k] = lerpf(hr[k], lum, 0.18f);
+                zn[k] = lerpf(zn[k], lum * 0.72f, 0.18f);
+            }
+        } else if (weather == 2) {
+            float grey_h = lerpf(0.12f, 0.68f, day);
+            float grey_z = lerpf(0.06f, 0.48f, day);
+            fog_mul = 0.68f;
+            for (k = 0; k < 3; k++) {
+                hr[k] = lerpf(hr[k], grey_h, 0.65f);
+                zn[k] = lerpf(zn[k], grey_z, 0.65f);
+            }
+            amb = lerpf(amb, lerpf(0.22f, 0.62f, day), 0.5f);
+            dif *= 0.55f;
+        } else if (weather == 3 || weather == 4) {
+            float w = (weather == 4) ? 0.88f : 0.78f;
+            float grey_h = lerpf(0.08f, 0.46f, day);
+            float grey_z = lerpf(0.04f, 0.28f, day);
+            fog_mul = (weather == 4) ? 0.42f : 0.50f;
+            for (k = 0; k < 3; k++) {
+                hr[k] = lerpf(hr[k], grey_h, w);
+                zn[k] = lerpf(zn[k], grey_z, w);
+            }
+            amb = lerpf(amb, lerpf(0.18f, 0.48f, day), 0.6f);
+            dif *= 0.35f;
+        }
+        /* Match ocean base color subtly to sky brightness. */
+        oc[0] = lerpf(0.025f, 18.f / 255.f, day) * (weather >= 3 ? 0.75f : 1.f);
+        oc[1] = lerpf(0.035f, 24.f / 255.f, day) * (weather >= 3 ? 0.80f : 1.f);
+        oc[2] = lerpf(0.065f, 36.f / 255.f, day) * (weather >= 3 ? 0.85f : 1.f);
+    }
+    for (k = 0; k < 3; k++) {
+        view->sky_horizon[k] = hr[k];
+        view->sky_zenith[k] = zn[k];
+        view->light_dir[k] = ld[k];
+        view->ocean_rgb[k] = oc[k];
+    }
+    view->ambient = amb;
+    view->diffuse = dif;
+    view->fog_mul = fog_mul;
+    glUseProgram(view->program);
+    glUniform3f(view->u_sky_horizon, hr[0], hr[1], hr[2]);
+    glUniform3f(view->u_sky_zenith, zn[0], zn[1], zn[2]);
+    glUniform3f(view->u_light_dir, ld[0], ld[1], ld[2]);
+    glUniform2f(view->u_light_params, amb, dif);
+}
+
 void gl_set_focus(GlView *view, float x, float y, float z, float extent) {
     if (!view) return;
     view->cx = x;
@@ -1247,7 +1360,7 @@ static void draw_ocean_quad(const GlView *view, float cx, float cz, float half_s
     Vert quad[6];
     float x0 = cx - half_span, x1 = cx + half_span;
     float z0 = cz - half_span, z1 = cz + half_span;
-    float r = 18.f / 255.f, g = 24.f / 255.f, b = 36.f / 255.f;
+    float r = view->ocean_rgb[0], g = view->ocean_rgb[1], b = view->ocean_rgb[2];
     TdgVec a = {x0, -0.35f, z0}, c = {x1, -0.35f, z0};
     TdgVec d = {x1, -0.35f, z1}, e = {x0, -0.35f, z1};
     GLuint vao, vbo;
@@ -1276,10 +1389,14 @@ static void draw_ocean_quad(const GlView *view, float cx, float cz, float half_s
 static void draw_terrain_scene(GlView *view, float cx, float cy, float cz,
                                float cam_d, float yaw, float pitch, float roll, int which, int wire) {
     static const float IDENT[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
-    float far_fog = fmaxf(view->terrain_span * 0.52f, 17500.f) + cam_d * 1.1f;
-    float near_fog = fmaxf(far_fog * 0.15f, cam_d * 0.95f);
-    float ocean_span = fmaxf(far_fog * 6.f, cam_d * 8.f);
+    float far_fog = (fmaxf(view->terrain_span * 0.52f, 17500.f) + cam_d * 1.1f) * view->fog_mul;
+    float near_fog = fmaxf(far_fog * 0.15f, cam_d * 0.95f * view->fog_mul);
+    float ocean_span = fmaxf(far_fog * 6.f / fmaxf(0.3f, view->fog_mul), cam_d * 8.f);
     int i;
+    glUniform3f(view->u_sky_horizon, view->sky_horizon[0], view->sky_horizon[1], view->sky_horizon[2]);
+    glUniform3f(view->u_sky_zenith, view->sky_zenith[0], view->sky_zenith[1], view->sky_zenith[2]);
+    glUniform3f(view->u_light_dir, view->light_dir[0], view->light_dir[1], view->light_dir[2]);
+    glUniform2f(view->u_light_params, view->ambient, view->diffuse);
     glUniform1f(view->u_roll, roll);
     glUniform2f(view->u_view, (float)view->width, (float)view->height);
     if (!wire) {
