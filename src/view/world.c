@@ -255,14 +255,15 @@ void world_free(WorldScene *s) {
     memset(s, 0, sizeof *s);
 }
 
-static int add_focus(WorldScene *s, const char *label, float x, float y, float z, float ext) {
+static int add_focus(WorldScene *s, const char *label,
+                     float x, float y, float z, float wx, float wz, float ext) {
     WorldFocus *g = realloc(s->focuses, (size_t)(s->nfocuses + 1) * sizeof *g);
     WorldFocus *f;
     if (!g) return -1;
     s->focuses = g;
     f = &s->focuses[s->nfocuses++];
     snprintf(f->label, sizeof f->label, "%s", label);
-    f->x = x; f->y = y; f->z = z; f->extent = ext;
+    f->x = x; f->y = y; f->z = z; f->wx = wx; f->wz = wz; f->extent = ext;
     return 0;
 }
 
@@ -541,7 +542,8 @@ int world_add_mission(WorldScene *scene, const Mission *mission,
             wi->rot[1] = 0.f;
             wi->rot[2] = yaw;
         }
-        add_focus(scene, f->name, bx + 20.f, by + 2.f, bz - 20.f, 190.f);
+        add_focus(scene, f->name, bx + 20.f, by + 2.f, bz - 20.f,
+                  (float)cx + bx + 20.f, (float)cz + bz - 20.f, 190.f);
     }
 
     /* 3. Spawn mobile ships (y=0) and vehicles (y=ground) from mission->units. */
@@ -579,7 +581,8 @@ int world_add_mission(WorldScene *scene, const Mission *mission,
             wi->rot[2] = u->yaw;
         }
         if (u->kind == 2) {
-            add_focus(scene, u->label[0] ? u->label : u->model, ux, uy + 15.f, uz, 380.f);
+            add_focus(scene, u->label[0] ? u->label : u->model, ux, uy + 15.f, uz,
+                      u->x, u->z, 380.f);
         }
     }
 
@@ -597,7 +600,8 @@ int world_add_mission(WorldScene *scene, const Mission *mission,
                 char slabel[48];
                 site_idx++;
                 snprintf(slabel, sizeof slabel, "Site %d", site_idx);
-                add_focus(scene, slabel, (float)(x - cx), gy + 8.f, (float)(z - cz), 220.f);
+                add_focus(scene, slabel, (float)(x - cx), gy + 8.f, (float)(z - cz),
+                          (float)x, (float)z, 220.f);
             }
             pos += 4 + rlen;
         }

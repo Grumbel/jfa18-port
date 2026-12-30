@@ -34,6 +34,7 @@ typedef struct {
 typedef struct {
     char label[64];
     float x, y, z, extent;
+    float wx, wz;     /* absolute world coordinates for patch recentering */
 } WorldFocus;
 
 typedef struct {

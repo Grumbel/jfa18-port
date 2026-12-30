@@ -313,7 +313,10 @@ static void usage(void) {
             "  --focus N       Mission entity index to focus (Tab/[ / ] cycles)\n"
             "  --wire          Draw edges\n"
             "  --faces 1|2|3   1 textured faces, 2 plain faces, 3 both (default)\n"
-            "  --check         Parse every .3dg in a directory and report mismatches\n");
+            "  --check         Parse every .3dg in a directory and report mismatches\n"
+            "\n"
+            "In terrain/mission view, press F to toggle free-fly camera (WASD + Q/E,\n"
+            "Shift boosts speed, drag to look).\n");
 }
 
 typedef struct {
@@ -457,6 +460,52 @@ static int view_load(View *v, const char *path, int rx, int ry, int has_region, 
     }
     free(bytes);
     return 0;
+}
+
+static void upload_view(GlView *gl, const View *view);
+
+static void apply_focus(View *view, GlView *gl, SDL_Window *window,
+                        const char *file_path, int *focus_idx,
+                        int *region_x, int *region_y, int *has_region, int patch) {
+    int fi;
+    const WorldFocus *wf;
+    const char *base = strrchr(file_path, '/');
+    base = base ? base + 1 : file_path;
+    if (view->world.nfocuses <= 0) {
+        return;
+    }
+    fi = *focus_idx % view->world.nfocuses;
+    if (fi < 0) fi += view->world.nfocuses;
+    *focus_idx = fi;
+    wf = &view->world.focuses[fi];
+    /* Recenter terrain patch when a mission focus target lies far outside it. */
+    if (is_mission(file_path) && view->terrain.cell_size > 1.f) {
+        float cs = view->terrain.cell_size;
+        float pcx = ((float)view->terrain.origin_x + (float)(view->terrain.size - 1) * 0.5f) * cs;
+        float pcz = ((float)view->terrain.origin_y + (float)(view->terrain.size - 1) * 0.5f) * cs;
+        float limit = (float)view->terrain.size * cs * 0.35f;
+        if (fabsf(wf->wx - pcx) > limit || fabsf(wf->wz - pcz) > limit) {
+            int nrx = (int)(wf->wx / cs);
+            int nry = (int)(wf->wz / cs);
+            if (nrx < 0) nrx = 0;
+            if (nry < 0) nry = 0;
+            if (nrx >= view->terrain.grid_w) nrx = view->terrain.grid_w - 1;
+            if (nry >= view->terrain.grid_h) nry = view->terrain.grid_h - 1;
+            if (view_load(view, file_path, nrx, nry, 1, patch) == 0 &&
+                fi < view->world.nfocuses) {
+                *region_x = nrx;
+                *region_y = nry;
+                *has_region = 1;
+                upload_view(gl, view);
+                wf = &view->world.focuses[fi];
+            }
+        }
+    }
+    gl_set_focus(gl, wf->x, wf->y, wf->z, wf->extent);
+    snprintf(view->title, sizeof view->title, "%s  [%d/%d %s]",
+             base, fi + 1, view->world.nfocuses, wf->label);
+    SDL_SetWindowTitle(window, view->title);
+    printf("  focus [%d/%d]: %s\n", fi + 1, view->world.nfocuses, wf->label);
 }
 
 static void upload_view(GlView *gl, const View *view) {
@@ -642,15 +691,8 @@ int main(int argc, char **argv) {
         }
         upload_view(gl, &view);
         if (view.world.nfocuses > 0) {
-            int fi = focus_idx % view.world.nfocuses;
-            if (fi < 0) fi += view.world.nfocuses;
-            gl_set_focus(gl, view.world.focuses[fi].x, view.world.focuses[fi].y,
-                         view.world.focuses[fi].z, view.world.focuses[fi].extent);
-            snprintf(view.title, sizeof view.title, "%s  [%d/%d %s]",
-                     strrchr(files[index], '/') ? strrchr(files[index], '/') + 1 : files[index],
-                     fi + 1, view.world.nfocuses, view.world.focuses[fi].label);
-            SDL_SetWindowTitle(window, view.title);
-            printf("  focus [%d/%d]: %s\n", fi + 1, view.world.nfocuses, view.world.focuses[fi].label);
+            apply_focus(&view, gl, window, files[index], &focus_idx,
+                        &region_x, &region_y, &has_region, patch);
         }
         gl_draw(gl, yaw, pitch, zoom, which, wire);
         if (shot) {
@@ -663,18 +705,48 @@ int main(int argc, char **argv) {
             goto done;
         }
         {
-            int running = 1, drag = 0;
+            int running = 1, drag = 0, free_fly = 0;
+            float cam_x = 0.f, cam_y = 200.f, cam_z = 0.f;
+            Uint64 last_ns = SDL_GetTicksNS();
             while (running) {
+                Uint64 now_ns = SDL_GetTicksNS();
+                float dt = (float)(now_ns - last_ns) * 1e-9f;
                 SDL_Event ev;
                 int redraw = 0;
                 int upload = 0;
+                if (dt > 0.1f) dt = 0.1f;
+                last_ns = now_ns;
                 while (SDL_PollEvent(&ev)) {
                     if (ev.type == SDL_EVENT_QUIT) {
                         running = 0;
                     } else if (ev.type == SDL_EVENT_KEY_DOWN) {
                         SDL_Keycode key = ev.key.key;
-                        if (key == SDLK_ESCAPE || key == SDLK_Q) {
+                        if (key == SDLK_ESCAPE || (!free_fly && key == SDLK_Q)) {
                             running = 0;
+                        } else if (key == SDLK_F && view.is_terrain) {
+                            free_fly = !free_fly;
+                            if (free_fly) {
+                                float fx = sinf(yaw) * cosf(pitch);
+                                float fy = -sinf(pitch);
+                                float fz = -cosf(yaw) * cosf(pitch);
+                                float tgt_x = view.world.has_focus ? view.world.focus_x : 0.f;
+                                float tgt_y = view.world.has_focus ? view.world.focus_y : 0.f;
+                                float tgt_z = view.world.has_focus ? view.world.focus_z : 0.f;
+                                float ext = view.world.has_focus ? view.world.focus_extent : view.terrain.size * view.terrain.cell_size;
+                                float d = ext * 0.85f / (zoom > 0.05f ? zoom : 0.05f);
+                                if (view.world.nfocuses > 0) {
+                                    const WorldFocus *wf = &view.world.focuses[focus_idx];
+                                    tgt_x = wf->x; tgt_y = wf->y; tgt_z = wf->z;
+                                    d = wf->extent * 0.85f / (zoom > 0.05f ? zoom : 0.05f);
+                                }
+                                cam_x = tgt_x - fx * d;
+                                cam_y = tgt_y - fy * d;
+                                cam_z = tgt_z - fz * d;
+                                printf("  camera: free-fly (WASD + Q/E, Shift boost, F orbit)\n");
+                            } else {
+                                printf("  camera: orbit\n");
+                            }
+                            redraw = 1;
                         } else if (key == SDLK_RIGHT || key == SDLK_N) {
                             if (view.is_terrain) {
                                 region_x += patch / 2;
@@ -714,17 +786,12 @@ int main(int argc, char **argv) {
                         } else if ((key == SDLK_TAB || key == SDLK_RIGHTBRACKET || key == SDLK_LEFTBRACKET) &&
                                    view.world.nfocuses > 0) {
                             int dir = (key == SDLK_LEFTBRACKET) ? -1 : 1;
-                            const WorldFocus *wf;
                             focus_idx = (focus_idx + dir + view.world.nfocuses) % view.world.nfocuses;
-                            wf = &view.world.focuses[focus_idx];
-                            gl_set_focus(gl, wf->x, wf->y, wf->z, wf->extent);
-                            snprintf(view.title, sizeof view.title, "%s  [%d/%d %s]",
-                                     strrchr(files[index], '/') ? strrchr(files[index], '/') + 1 : files[index],
-                                     focus_idx + 1, view.world.nfocuses, wf->label);
-                            SDL_SetWindowTitle(window, view.title);
-                            printf("  focus [%d/%d]: %s\n", focus_idx + 1, view.world.nfocuses, wf->label);
+                            apply_focus(&view, gl, window, files[index], &focus_idx,
+                                        &region_x, &region_y, &has_region, patch);
+                            free_fly = 0;
                             redraw = 1;
-                        } else if (key == SDLK_W) {
+                        } else if (key == SDLK_W && !free_fly) {
                             wire = !wire;
                             redraw = 1;
                         } else if (key == SDLK_T) {
@@ -763,12 +830,30 @@ int main(int argc, char **argv) {
                         redraw = 1;
                     }
                 }
+                if (free_fly && view.is_terrain) {
+                    const bool *ks = SDL_GetKeyboardState(NULL);
+                    float spd = (ks[SDL_SCANCODE_LSHIFT] || ks[SDL_SCANCODE_RSHIFT]) ? 3000.f : 600.f;
+                    float fx = sinf(yaw) * cosf(pitch);
+                    float fy = -sinf(pitch);
+                    float fz = -cosf(yaw) * cosf(pitch);
+                    float rx = cosf(yaw), rz = sinf(yaw);
+                    if (ks[SDL_SCANCODE_W]) { cam_x += fx * spd * dt; cam_y += fy * spd * dt; cam_z += fz * spd * dt; redraw = 1; }
+                    if (ks[SDL_SCANCODE_S]) { cam_x -= fx * spd * dt; cam_y -= fy * spd * dt; cam_z -= fz * spd * dt; redraw = 1; }
+                    if (ks[SDL_SCANCODE_D]) { cam_x += rx * spd * dt; cam_z += rz * spd * dt; redraw = 1; }
+                    if (ks[SDL_SCANCODE_A]) { cam_x -= rx * spd * dt; cam_z -= rz * spd * dt; redraw = 1; }
+                    if (ks[SDL_SCANCODE_E]) { cam_y += spd * dt; redraw = 1; }
+                    if (ks[SDL_SCANCODE_Q]) { cam_y -= spd * dt; redraw = 1; }
+                }
                 if (upload) {
                     upload_view(gl, &view);
                     redraw = 1;
                 }
                 if (redraw) {
-                    gl_draw(gl, yaw, pitch, zoom, which, wire);
+                    if (free_fly && view.is_terrain) {
+                        gl_draw_free(gl, cam_x, cam_y, cam_z, yaw, pitch, which, wire);
+                    } else {
+                        gl_draw(gl, yaw, pitch, zoom, which, wire);
+                    }
                 }
                 gl_present(gl, px, py);
                 SDL_GL_SwapWindow(window);

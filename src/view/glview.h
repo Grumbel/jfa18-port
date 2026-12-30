@@ -27,6 +27,9 @@ void gl_set_image(GlView *view, const Image *image);
 /* which: bit 0 draws 0x8001 faces, bit 1 draws 0x300 faces.
    wire draws edges instead of filled triangles. */
 void gl_draw(GlView *view, float yaw, float pitch, float zoom, int which, int wire);
+/* Free-fly camera draw for terrain/mission scenes (eye at cam_x,y,z). */
+void gl_draw_free(GlView *view, float cam_x, float cam_y, float cam_z,
+                  float yaw, float pitch, int which, int wire);
 
 /* Top row first, tightly packed RGB. The buffer is width * height * 3. */
 int gl_read_rgb(const GlView *view, uint8_t *rgb);

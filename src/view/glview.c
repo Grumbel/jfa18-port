@@ -126,7 +126,7 @@ static const char *VERT_SRC =
     "        float cam_d = u_extent;\n"
     "        float zeye = cam_d - zc;\n"
     "        float near_p = max(1.0, cam_d * 0.005);\n"
-    "        float far_p = max(60000.0, cam_d * 10.0);\n"
+    "        float far_p = max(120000.0, cam_d * 10.0);\n"
     "        float aspect = u_view.x / max(1.0, u_view.y);\n"
     "        float f = 1.0 / tan(0.4537856);\n"
     "        v_dist = zeye;\n"
@@ -153,10 +153,11 @@ static const char *FRAG_SRC =
     "layout(location = 0) out vec4 frag;\n"
     "void main() {\n"
     "    if (u_mode == 3) {\n"
-    "        float t = clamp(v_uv.y, 0.0, 1.0);\n"
+    "        float ndc_y = v_uv.y * 2.0 - 1.0;\n"
+    "        float t = clamp((ndc_y - u_fog_range.x) / max(0.05, 1.0 - u_fog_range.x), 0.0, 1.0);\n"
     "        vec3 horizon = vec3(0.76, 0.83, 0.92);\n"
     "        vec3 zenith  = vec3(0.32, 0.46, 0.82);\n"
-    "        vec3 col = mix(horizon, zenith, pow(t, 0.65));\n"
+    "        vec3 col = mix(horizon, zenith, pow(t, 0.6));\n"
     "        frag = vec4(col, 1.0);\n"
     "        return;\n"
     "    }\n"
@@ -874,8 +875,9 @@ static void euler_mat3(const float rot[3], float m[9]) {
     m[8] = cy * cx;
 }
 
-static void draw_sky_quad(const GlView *view) {
-    /* Static fullscreen triangle pair in NDC for the Arctic sky gradient. */
+static void draw_sky_quad(const GlView *view, float pitch) {
+    /* Static fullscreen triangle pair in NDC for the Arctic sky gradient,
+       with the horizon band tracking camera pitch (fov/2 = 0.4537856 rad). */
     static const Vert SKY[6] = {
         {-1, -1, 0, 0, 0.0f, 0, 1, 0, 1, 1, 1},
         { 1, -1, 0, 1, 0.0f, 0, 1, 0, 1, 1, 1},
@@ -884,6 +886,8 @@ static void draw_sky_quad(const GlView *view) {
         { 1,  1, 0, 1, 1.0f, 0, 1, 0, 1, 1, 1},
         {-1,  1, 0, 0, 1.0f, 0, 1, 0, 1, 1, 1},
     };
+    float f = 1.0f / tanf(0.4537856f);
+    float yh = tanf(pitch) * f;
     GLuint vao, vbo;
     glGenVertexArrays(1, &vao);
     glGenBuffers(1, &vbo);
@@ -894,11 +898,132 @@ static void draw_sky_quad(const GlView *view) {
     glDisable(GL_DEPTH_TEST);
     glDepthMask(GL_FALSE);
     glUniform1i(view->u_mode, 3);
+    glUniform2f(view->u_fog_range, yh, 0.f);
     glDrawArrays(GL_TRIANGLES, 0, 6);
     glDepthMask(GL_TRUE);
     glBindVertexArray(0);
     glDeleteBuffers(1, &vbo);
     glDeleteVertexArrays(1, &vao);
+}
+
+static void draw_ocean_quad(const GlView *view, float cx, float cz, float half_span) {
+    /* Infinite-feeling deep ocean plane at y = -0.35 matching NCAPE.TIL water. */
+    Vert quad[6];
+    float x0 = cx - half_span, x1 = cx + half_span;
+    float z0 = cz - half_span, z1 = cz + half_span;
+    float r = 18.f / 255.f, g = 24.f / 255.f, b = 36.f / 255.f;
+    TdgVec a = {x0, -0.35f, z0}, c = {x1, -0.35f, z0};
+    TdgVec d = {x1, -0.35f, z1}, e = {x0, -0.35f, z1};
+    GLuint vao, vbo;
+    push_vert(&quad[0], &a, 0, 0, 0, 1, 0, r, g, b);
+    push_vert(&quad[1], &c, 0, 0, 0, 1, 0, r, g, b);
+    push_vert(&quad[2], &d, 0, 0, 0, 1, 0, r, g, b);
+    push_vert(&quad[3], &a, 0, 0, 0, 1, 0, r, g, b);
+    push_vert(&quad[4], &d, 0, 0, 0, 1, 0, r, g, b);
+    push_vert(&quad[5], &e, 0, 0, 0, 1, 0, r, g, b);
+    glGenVertexArrays(1, &vao);
+    glGenBuffers(1, &vbo);
+    glBindVertexArray(vao);
+    glBindBuffer(GL_ARRAY_BUFFER, vbo);
+    glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)sizeof quad, quad, GL_STREAM_DRAW);
+    setup_vao_attribs();
+    glUniform1i(view->u_use_tex, 0);
+    glEnable(GL_POLYGON_OFFSET_FILL);
+    glPolygonOffset(4.0f, 8.0f);
+    glDrawArrays(GL_TRIANGLES, 0, 6);
+    glDisable(GL_POLYGON_OFFSET_FILL);
+    glBindVertexArray(0);
+    glDeleteBuffers(1, &vbo);
+    glDeleteVertexArrays(1, &vao);
+}
+
+static void draw_terrain_scene(GlView *view, float cx, float cy, float cz,
+                               float cam_d, float yaw, float pitch, int which, int wire) {
+    static const float IDENT[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
+    float far_fog = fmaxf(view->terrain_span * 0.48f, 16000.f);
+    float near_fog = far_fog * 0.25f;
+    float ocean_span = fmaxf(far_fog * 6.f, cam_d * 8.f);
+    int i;
+    if (!wire) {
+        draw_sky_quad(view, pitch);
+    }
+    glUniform1i(view->u_mode, 2);
+    glUniform3f(view->u_center, cx, cy, cz);
+    glUniform1f(view->u_yaw, yaw);
+    glUniform1f(view->u_pitch, pitch);
+    glUniform1f(view->u_scale, 1.f);
+    glUniform2f(view->u_view, (float)view->width, (float)view->height);
+    glUniform1f(view->u_extent, cam_d);
+    glUniform2f(view->u_fog_range, near_fog, far_fog);
+    if (wire) {
+        glPolygonMode(GL_FRONT_AND_BACK, GL_LINE);
+        glDisable(GL_DEPTH_TEST);
+    } else {
+        glEnable(GL_DEPTH_TEST);
+        glDepthFunc(GL_LESS);
+    }
+    if (!wire) {
+        draw_ocean_quad(view, cx, cz, ocean_span);
+    }
+    glBindVertexArray(view->vao);
+    glEnable(GL_POLYGON_OFFSET_FILL);
+    glPolygonOffset(1.0f, 2.0f);
+    draw_batches(view, view->batches, view->nbatches, which, wire);
+    glDisable(GL_POLYGON_OFFSET_FILL);
+    for (i = 0; i < view->ninstances; i++) {
+        const GlInstance *inst = &view->instances[i];
+        const GlModel *gm;
+        float m[9];
+        if (inst->model_idx < 0 || inst->model_idx >= view->nmodels) continue;
+        gm = &view->models[inst->model_idx];
+        if (!gm->vao || (!gm->nbatches && !gm->nlverts && !gm->npverts)) continue;
+        euler_mat3(inst->rot, m);
+        glUniform3f(view->u_obj_pos, inst->x, inst->y, inst->z);
+        glUniformMatrix3fv(view->u_obj_rot, 1, GL_FALSE, m);
+        if (gm->nbatches) {
+            glBindVertexArray(gm->vao);
+            draw_batches(view, gm->batches, gm->nbatches, which, wire);
+        }
+        if (gm->lvao && gm->nlverts > 0) {
+            glUniform1i(view->u_use_tex, 0);
+            glBindVertexArray(gm->lvao);
+            glDrawArrays(GL_LINES, 0, gm->nlverts);
+        }
+        if (gm->pvao && gm->npverts > 0 && !wire) {
+            glUniform1i(view->u_use_tex, 0);
+            glPointSize(2.f);
+            glBindVertexArray(gm->pvao);
+            glDrawArrays(GL_POINTS, 0, gm->npverts);
+        }
+    }
+    if (view->line_vao && view->nline_verts > 0) {
+        glUniform3f(view->u_obj_pos, 0.f, 0.f, 0.f);
+        glUniformMatrix3fv(view->u_obj_rot, 1, GL_FALSE, IDENT);
+        glUniform1i(view->u_use_tex, 0);
+        glBindVertexArray(view->line_vao);
+        glDrawArrays(GL_LINES, 0, view->nline_verts);
+    }
+    glBindVertexArray(0);
+    glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
+}
+
+void gl_draw_free(GlView *view, float cam_x, float cam_y, float cam_z,
+                  float yaw, float pitch, int which, int wire) {
+    static const float IDENT[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
+    if (!view || !view->fbo || !view->program || !view->is_terrain) {
+        return;
+    }
+    glBindFramebuffer(GL_FRAMEBUFFER, view->fbo);
+    glViewport(0, 0, view->width, view->height);
+    glDisable(GL_CULL_FACE);
+    glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
+    glClearColor(0.76f, 0.83f, 0.92f, 1.f);
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    glUseProgram(view->program);
+    glActiveTexture(GL_TEXTURE0);
+    glUniform3f(view->u_obj_pos, 0.f, 0.f, 0.f);
+    glUniformMatrix3fv(view->u_obj_rot, 1, GL_FALSE, IDENT);
+    draw_terrain_scene(view, cam_x, cam_y, cam_z, 0.f, yaw, pitch, which, wire);
 }
 
 void gl_draw(GlView *view, float yaw, float pitch, float zoom, int which, int wire) {
@@ -939,65 +1064,7 @@ void gl_draw(GlView *view, float yaw, float pitch, float zoom, int which, int wi
     extent = view->extent > 1e-6f ? view->extent : 1.f;
     if (view->is_terrain) {
         float cam_d = extent * 0.85f / (zoom > 0.05f ? zoom : 0.05f);
-        int i;
-        if (!wire) {
-            draw_sky_quad(view);
-        }
-        glUniform1i(view->u_mode, 2);
-        glUniform3f(view->u_center, view->cx, view->cy, view->cz);
-        glUniform1f(view->u_yaw, yaw);
-        glUniform1f(view->u_pitch, pitch);
-        glUniform1f(view->u_scale, 1.f);
-        glUniform2f(view->u_view, (float)view->width, (float)view->height);
-        glUniform1f(view->u_extent, cam_d);
-        glUniform2f(view->u_fog_range, view->terrain_span * 0.9f, view->terrain_span * 2.8f);
-        if (wire) {
-            glPolygonMode(GL_FRONT_AND_BACK, GL_LINE);
-            glDisable(GL_DEPTH_TEST);
-        } else {
-            glEnable(GL_DEPTH_TEST);
-            glDepthFunc(GL_LESS);
-        }
-        glBindVertexArray(view->vao);
-        glEnable(GL_POLYGON_OFFSET_FILL);
-        glPolygonOffset(1.0f, 2.0f);
-        draw_batches(view, view->batches, view->nbatches, which, wire);
-        glDisable(GL_POLYGON_OFFSET_FILL);
-        for (i = 0; i < view->ninstances; i++) {
-            const GlInstance *inst = &view->instances[i];
-            const GlModel *gm;
-            float m[9];
-            if (inst->model_idx < 0 || inst->model_idx >= view->nmodels) continue;
-            gm = &view->models[inst->model_idx];
-            if (!gm->vao || (!gm->nbatches && !gm->nlverts && !gm->npverts)) continue;
-            euler_mat3(inst->rot, m);
-            glUniform3f(view->u_obj_pos, inst->x, inst->y, inst->z);
-            glUniformMatrix3fv(view->u_obj_rot, 1, GL_FALSE, m);
-            if (gm->nbatches) {
-                glBindVertexArray(gm->vao);
-                draw_batches(view, gm->batches, gm->nbatches, which, wire);
-            }
-            if (gm->lvao && gm->nlverts > 0) {
-                glUniform1i(view->u_use_tex, 0);
-                glBindVertexArray(gm->lvao);
-                glDrawArrays(GL_LINES, 0, gm->nlverts);
-            }
-            if (gm->pvao && gm->npverts > 0 && !wire) {
-                glUniform1i(view->u_use_tex, 0);
-                glPointSize(2.f);
-                glBindVertexArray(gm->pvao);
-                glDrawArrays(GL_POINTS, 0, gm->npverts);
-            }
-        }
-        if (view->line_vao && view->nline_verts > 0) {
-            glUniform3f(view->u_obj_pos, 0.f, 0.f, 0.f);
-            glUniformMatrix3fv(view->u_obj_rot, 1, GL_FALSE, IDENT);
-            glUniform1i(view->u_use_tex, 0);
-            glBindVertexArray(view->line_vao);
-            glDrawArrays(GL_LINES, 0, view->nline_verts);
-        }
-        glBindVertexArray(0);
-        glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
+        draw_terrain_scene(view, view->cx, view->cy, view->cz, cam_d, yaw, pitch, which, wire);
         return;
     }
     scale = (float)(view->width < view->height ? view->width : view->height) * 0.42f / extent * zoom;
