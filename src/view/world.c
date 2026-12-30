@@ -22,6 +22,12 @@ static uint32_t ru32(const uint8_t *p) {
            ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
 }
 
+static float rf32(const uint8_t *p) {
+    float v;
+    memcpy(&v, p, 4);
+    return v;
+}
+
 static double rf64(const uint8_t *p) {
     double v;
     memcpy(&v, p, 8);
@@ -415,6 +421,154 @@ int world_load_for_patch(const char *smp_path, TerrainPatch *patch,
     return 0;
 }
 
+static void wake_push_quad(TdgMesh *m, uint32_t *vc, uint32_t *fc, uint32_t *cc,
+                           float x0, float z0, float x1, float z1,
+                           float x2, float z2, float x3, float z3,
+                           float y, float r0, float g0, float b0,
+                           float r1, float g1, float b1) {
+    uint32_t base_v = *vc;
+    uint32_t base_c = *cc;
+    TdgFace *f = &m->faces[(*fc)++];
+    m->verts[base_v + 0].x = x0; m->verts[base_v + 0].y = y; m->verts[base_v + 0].z = z0;
+    m->verts[base_v + 1].x = x1; m->verts[base_v + 1].y = y; m->verts[base_v + 1].z = z1;
+    m->verts[base_v + 2].x = x2; m->verts[base_v + 2].y = y; m->verts[base_v + 2].z = z2;
+    m->verts[base_v + 3].x = x3; m->verts[base_v + 3].y = y; m->verts[base_v + 3].z = z3;
+    *vc += 4;
+    f->kind = 0x504; /* alpha-blended translucent pass in glview.c */
+    f->tex = 0xffff;
+    f->first = base_c;
+    f->count = 4;
+    for (int k = 0; k < 4; k++) {
+        TdgCorner *c = &m->corners[base_c + (uint32_t)k];
+        int far_end = (k >= 2);
+        c->vertex = (uint16_t)(base_v + (uint32_t)k);
+        c->has_n = 1; c->nx = 0.f; c->ny = 1.f; c->nz = 0.f;
+        c->has_rgb = 1;
+        c->r = far_end ? r1 : r0;
+        c->g = far_end ? g1 : g0;
+        c->b = far_end ? b1 : b0;
+    }
+    *cc += 4;
+}
+
+/* Builds a translucent foam wake model from a ship's .WAK waterline profile
+   (u32 n_segs, f32 z_bow, f32 max_half_beam, n_segs x (seg_len, x_port, slope)). */
+static int find_or_add_wake_model(WorldScene *scene, const char *ship_stem, const char *objdir) {
+    char wname[40], want[40], path[1280];
+    uint8_t *buf;
+    size_t sz = 0;
+    uint32_t n_segs, i, max_quads, vc = 0, fc = 0, cc = 0;
+    float z_bow, max_hw, z, prev_x, prev_z, wake_len;
+    WorldModel *grown, *wm;
+    TdgMesh *m;
+    snprintf(wname, sizeof wname, "%s_wak", ship_stem);
+    for (i = 0; i < (uint32_t)scene->nmodels; i++) {
+        if (strcasecmp(scene->models[i].name, wname) == 0) {
+            return (int)i;
+        }
+    }
+    snprintf(want, sizeof want, "%s.wak", ship_stem);
+    if (find_ci(objdir, want, path, sizeof path)) {
+        return -1;
+    }
+    buf = slurp(path, &sz);
+    if (!buf || sz < 16) {
+        free(buf);
+        return -1;
+    }
+    n_segs = ru32(buf);
+    if (n_segs == 0 || n_segs > 16 || 4u + (size_t)(n_segs * 3u + 2u) * 4u > sz) {
+        free(buf);
+        return -1;
+    }
+    z_bow = rf32(buf + 4);
+    max_hw = fabsf(rf32(buf + 8));
+    if (max_hw < 0.5f) max_hw = 4.f;
+    max_quads = n_segs * 2u + 12u;
+
+    grown = realloc(scene->models, (size_t)(scene->nmodels + 1) * sizeof *grown);
+    if (!grown) {
+        free(buf);
+        return -1;
+    }
+    scene->models = grown;
+    wm = &scene->models[scene->nmodels];
+    memset(wm, 0, sizeof *wm);
+    snprintf(wm->name, sizeof wm->name, "%s", wname);
+    m = &wm->mesh;
+    m->verts = calloc((size_t)max_quads * 4u, sizeof *m->verts);
+    m->faces = calloc((size_t)max_quads, sizeof *m->faces);
+    m->corners = calloc((size_t)max_quads * 4u, sizeof *m->corners);
+    if (!m->verts || !m->faces || !m->corners) {
+        tdg_free(m);
+        free(buf);
+        return -1;
+    }
+
+    z = z_bow;
+    prev_x = 0.f;
+    prev_z = z_bow;
+    for (i = 0; i < n_segs; i++) {
+        float seg_len = rf32(buf + 12u + (size_t)i * 12u);
+        float x_port = rf32(buf + 16u + (size_t)i * 12u);
+        float xp0 = fabsf(prev_x);
+        float xp1 = fabsf(x_port);
+        float z1 = z + seg_len;
+        float pad0 = 0.7f + (float)i * 0.25f;
+        float pad1 = 0.7f + (float)(i + 1) * 0.25f;
+        /* Port and starboard hull-edge foam ribbons */
+        wake_push_quad(m, &vc, &fc, &cc,
+                       -xp0, prev_z, -(xp0 + pad0), prev_z,
+                       -(xp1 + pad1), z1, -xp1, z1, 0.25f,
+                       0.72f, 0.80f, 0.88f, 0.72f, 0.80f, 0.88f);
+        wake_push_quad(m, &vc, &fc, &cc,
+                       xp0, prev_z, xp0 + pad0, prev_z,
+                       xp1 + pad1, z1, xp1, z1, 0.25f,
+                       0.72f, 0.80f, 0.88f, 0.72f, 0.80f, 0.88f);
+        prev_x = x_port;
+        prev_z = z1;
+        z = z1;
+    }
+    /* Trailing Kelvin V-wake and central propwash dissolving into sea color */
+    wake_len = fmaxf((z - z_bow) * 1.15f, 45.f);
+    {
+        static const float sr = 0.071f, sg = 0.094f, sb = 0.141f;
+        float x_stern = fabsf(prev_x);
+        float w_mid = max_hw * 0.58f;
+        float spread = wake_len * 0.14f;
+        int seg;
+        for (seg = 0; seg < 4; seg++) {
+            float t0 = (float)seg * 0.25f, t1 = (float)(seg + 1) * 0.25f;
+            float f0 = (1.f - t0) * (1.f - t0);
+            float f1 = (1.f - t1) * (1.f - t1);
+            float r0 = sr + (0.68f - sr) * f0, g0 = sg + (0.76f - sg) * f0, b0 = sb + (0.86f - sb) * f0;
+            float r1 = sr + (0.68f - sr) * f1, g1 = sg + (0.76f - sg) * f1, b1 = sb + (0.86f - sb) * f1;
+            float za = z + wake_len * t0, zb = z + wake_len * t1;
+            float pw0 = w_mid * (1.f - 0.5f * t0);
+            float pw1 = w_mid * (1.f - 0.5f * t1);
+            float xa = x_stern + spread * t0, xb = x_stern + spread * t1;
+            float aw0 = 1.6f + 2.2f * t0, aw1 = 1.6f + 2.2f * t1;
+            /* Central propwash */
+            wake_push_quad(m, &vc, &fc, &cc,
+                           -pw0, za, pw0, za, pw1, zb, -pw1, zb,
+                           0.22f, r0, g0, b0, r1, g1, b1);
+            /* Port and starboard Kelvin arms */
+            wake_push_quad(m, &vc, &fc, &cc,
+                           -xa, za, -(xa + aw0), za, -(xb + aw1), zb, -xb, zb,
+                           0.20f, r0, g0, b0, r1, g1, b1);
+            wake_push_quad(m, &vc, &fc, &cc,
+                           xa, za, xa + aw0, za, xb + aw1, zb, xb, zb,
+                           0.20f, r0, g0, b0, r1, g1, b1);
+        }
+    }
+    m->nverts = m->src_nverts = vc;
+    m->nfaces = fc;
+    m->ncorners = cc;
+    wm->valid = 1;
+    free(buf);
+    return scene->nmodels++;
+}
+
 static void update_attachments(WorldScene *scene);
 
 int world_add_mission(WorldScene *scene, const Mission *mission,
@@ -631,12 +785,14 @@ int world_add_mission(WorldScene *scene, const Mission *mission,
         uz = (float)((double)u->z - cz);
         uy = (u->kind == 2) ? 0.f : sample_patch_y(patch, (double)u->x, (double)u->z);
         {
+            int ship_idx, wake_mi;
             WorldInstance *g = realloc(scene->instances,
                                        (size_t)(scene->ninstances + 1) * sizeof *g);
             WorldInstance *wi;
             if (!g) return -1;
             scene->instances = g;
-            wi = &scene->instances[scene->ninstances++];
+            ship_idx = scene->ninstances++;
+            wi = &scene->instances[ship_idx];
             memset(wi, 0, sizeof *wi);
             wi->model_idx = mi;
             wi->x = ux;
@@ -649,6 +805,22 @@ int world_add_mission(WorldScene *scene, const Mission *mission,
             wi->anim_idx = i;
             wi->focus_idx = (u->kind == 2) ? scene->nfocuses : -1;
             wi->parent_idx = -1;
+            if (u->kind == 2) {
+                wake_mi = find_or_add_wake_model(scene, ustem, objdir);
+                if (wake_mi >= 0) {
+                    WorldInstance *wg = realloc(scene->instances,
+                                                (size_t)(scene->ninstances + 1) * sizeof *wg);
+                    if (wg) {
+                        WorldInstance *ww;
+                        scene->instances = wg;
+                        ww = &scene->instances[scene->ninstances++];
+                        memset(ww, 0, sizeof *ww);
+                        ww->model_idx = wake_mi;
+                        ww->focus_idx = -1;
+                        ww->parent_idx = ship_idx;
+                    }
+                }
+            }
         }
         if (u->kind == 2) {
             add_focus(scene, u->label[0] ? u->label : u->model, ux, uy + 15.f, uz,
