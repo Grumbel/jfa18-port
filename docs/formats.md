@@ -28,15 +28,15 @@ meshes uses the same left- or right-handed Y-up "F18 unit":
 
 | Layer | Formats | Status |
 | --- | --- | --- |
-| 3D models & textures | `.3DG`, `.PCX`, `.BMP`, `.TGA` | Parsed and drawn by `fa18view` |
-| Terrain mesh & textures | `NCAPE.SMP`, `NCAPE.TIL`, `LANDPAL.PCX` | Layout verified; preview renders cleanly |
-| Moving-map / overview | `.C1U`, `.C2U`, `.C4U`, `.H4U`, `.RDU` | Layout verified; preview renders cleanly |
+| 3D models & textures | `.3DG`, `.PCX`, `.BMP`, `.TGA` | Parsed, articulated, lit, and rendered by `fa18view` (533/533 clean) |
+| Terrain mesh & textures | `NCAPE.SMP`, `NCAPE.TIL`, `NCAPE.RDU`, `LANDPAL.PCX`, `SKYPAL/OVERCAST/STORMY.PCX` | Height, slope shade, UV orientation flags, 4×4 road masks, outer ring, and PCX sky LUTs rendered |
+| Moving-map / overview | `.C1U`, `.C2U`, `.C4U`, `.H4U`, `.RDU` | Layout verified; `.RDU` 4×4 LSB row-major road masks rendered |
 | Static world objects | `NCAPE.INS`, `NCAPE.FAM`, `Ncape/PLUGIN/*.PLG` | 100% resolved (3237/3237) and rendered on terrain |
-| Entity databases | `Data/F*DB.DAT` | Names and `.3dg`/wreck/shadow offsets verified |
-| Missions & campaigns | `.CMF`, `.MCF`, `.FPF` (`CChunkFile`) | PKWARE DCL unpacker verified; `SMF\0` structure mapped |
-| Effects & sub-parts | `.WAK`, `.SPN`, `.TWP`, `.VUE` | Framing verified |
+| Entity databases | `Data/F*DB.DAT`, `Data/NCAPELAB.DAT`, `Data/FENCE.DAT` | Names, `.3dg` models, loadouts, borders, and 53 theater labels decoded & used |
+| Missions & campaigns | `.CMF`, `.MCF`, `.FPF` (`CChunkFile`) | DCL unpacker verified; flights, routes, loadouts, time-of-day & weather (148/148) rendered |
+| Effects & sub-parts | `.WAK`, `.SPN`, `.TWP`, `.VUE` | `.WAK` ship wakes rendered; `.SPN`/`.TWP`/`.VUE` verified |
 | Audio & video | `SOUNDZ.RWV`, `.WAV`, `.WVE`, `.SMK` | Catalog verified |
-| UI & archives | `.CMP`, `.FNT`, `.LNG`, `.MTF`, `.MMF`, `.PRF` | Headers verified |
+| UI & archives | `.CMP`, `.FNT`, `.LNG`, `.MTF`, `.MMF`, `.PRF` | `BBF2` `.FNT` fonts decoded and rendered in HUD overlay |
 
 ## Extension census
 
@@ -131,6 +131,12 @@ Each 8-byte cell:
 | `+0x02` | `i16` | Elevation in terrain units (`0` at sea level, max ~`1069`) |
 | `+0x04` | `u16` | Tile index into `NCAPE.TIL` (`0..1023`, 904 max used in North Cape) |
 | `+0x06` | `u16` | Local maximum elevation (`>= +0x02` everywhere, max ~`1079`, used for culling/bounds) |
+
+The high nibble (`+0x00 >> 4`, bit 3 is always `0`) classifies the
+terrain surface: `0..2` water (`h = 0`), `3..4` lakes/fjords, `5/7/15`
+tundra/grassland/forest, `6/9` scrub/urban/beach, `8` highland forest,
+`10..11` coastline, `12` rock/mountain, `13` snow (`h_avg = 598`,
+bright grey-white), and `14` sea ice/shallow coast.
 
 The normal computation in `0x5d02b4` forms
 `(h[c] - h[c+1], 285.61328f, h[r] - h[r+1])`.

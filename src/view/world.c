@@ -741,18 +741,24 @@ int world_add_mission(WorldScene *scene, const Mission *mission,
             bx = (float)((double)w0->x - cx);
             by = w0->y;
             bz = (float)((double)w0->z - cz);
-            /* Lift parked carrier aircraft (alt=0) onto the flight deck (NITB5 y=11.19). */
+            /* Lift parked aircraft (alt=0) onto a nearby carrier deck (NITB5 y=11.19)
+               or the local runway/terrain surface so they never sit underground. */
             if (f->alt_ft == 0 && f->speed_kts == 0) {
-                int ui;
+                int ui, on_ship = 0;
                 for (ui = 0; ui < mission->nunits; ui++) {
                     const MissionUnit *u = &mission->units[ui];
                     if (u->kind == 2 && u->has_pos) {
                         float dx = u->x - w0->x, dz = u->z - w0->z;
                         if (dx * dx + dz * dz < 160.f * 160.f) {
                             by = 12.6f;
+                            on_ship = 1;
                             break;
                         }
                     }
+                }
+                if (!on_ship) {
+                    float gy = sample_patch_y(patch, (double)w0->x, (double)w0->z);
+                    if (gy > by) by = gy + 1.5f;
                 }
             }
             if (f->wp_count >= 2 && f->first_wp + 1 < (uint32_t)mission->nwaypoints) {
