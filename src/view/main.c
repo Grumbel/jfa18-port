@@ -543,7 +543,7 @@ static void fill_hud_data(const View *view, int focus_idx, float sim_time, HudDa
 
 static void cockpit_eye(const View *view, int focus_idx,
                         float *ex, float *ey, float *ez,
-                        float *yaw, float *pitch) {
+                        float *yaw, float *pitch, float *roll) {
     int i;
     for (i = 0; i < view->world.ninstances; i++) {
         const WorldInstance *wi = &view->world.instances[i];
@@ -560,6 +560,7 @@ static void cockpit_eye(const View *view, int focus_idx,
             *ez = wi->z + (-sy * cz + cy * sx * sz) * lx + (sy * sz + cy * sx * cz) * ly + (cy * cx) * lz;
             *yaw = -y;
             *pitch = -p;
+            *roll = -r;
             return;
         }
     }
@@ -568,6 +569,7 @@ static void cockpit_eye(const View *view, int focus_idx,
     *ez = view->world.focuses[focus_idx].z;
     *yaw = -view->world.focuses[focus_idx].yaw;
     *pitch = 0.f;
+    *roll = 0.f;
 }
 
 static void upload_view(GlView *gl, const View *view);
@@ -963,9 +965,9 @@ int main(int argc, char **argv) {
             }
         }
         if (cockpit && view.world.nfocuses > 0) {
-            float ex, ey, ez, cyaw, cpitch;
-            cockpit_eye(&view, focus_idx, &ex, &ey, &ez, &cyaw, &cpitch);
-            gl_draw_free(gl, ex, ey, ez, cyaw, cpitch, which, wire);
+            float ex, ey, ez, cyaw, cpitch, croll;
+            cockpit_eye(&view, focus_idx, &ex, &ey, &ez, &cyaw, &cpitch, &croll);
+            gl_draw_free(gl, ex, ey, ez, cyaw, cpitch, croll, which, wire);
         } else {
             gl_draw(gl, yaw, pitch, zoom, which, wire);
         }
@@ -1204,11 +1206,11 @@ int main(int argc, char **argv) {
                 }
                 if (redraw) {
                     if (free_fly && view.is_terrain) {
-                        gl_draw_free(gl, cam_x, cam_y, cam_z, yaw, pitch, which, wire);
+                        gl_draw_free(gl, cam_x, cam_y, cam_z, yaw, pitch, 0.f, which, wire);
                     } else if (cockpit && view.world.nfocuses > 0) {
-                        float ex, ey, ez, cyaw, cpitch;
-                        cockpit_eye(&view, focus_idx, &ex, &ey, &ez, &cyaw, &cpitch);
-                        gl_draw_free(gl, ex, ey, ez, cyaw, cpitch, which, wire);
+                        float ex, ey, ez, cyaw, cpitch, croll;
+                        cockpit_eye(&view, focus_idx, &ex, &ey, &ez, &cyaw, &cpitch, &croll);
+                        gl_draw_free(gl, ex, ey, ez, cyaw, cpitch, croll, which, wire);
                     } else {
                         gl_draw(gl, yaw, pitch, zoom, which, wire);
                     }

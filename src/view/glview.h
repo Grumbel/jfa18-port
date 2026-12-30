@@ -35,7 +35,7 @@ void gl_set_image(GlView *view, const Image *image);
 void gl_draw(GlView *view, float yaw, float pitch, float zoom, int which, int wire);
 /* Free-fly camera draw for terrain/mission scenes (eye at cam_x,y,z). */
 void gl_draw_free(GlView *view, float cam_x, float cam_y, float cam_z,
-                  float yaw, float pitch, int which, int wire);
+                  float yaw, float pitch, float roll, int which, int wire);
 
 typedef struct {
     char label[64];

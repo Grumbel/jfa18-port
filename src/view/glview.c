@@ -47,7 +47,7 @@ typedef struct {
 
 struct GlView {
     GLuint program;
-    GLint u_mode, u_center, u_yaw, u_pitch, u_scale, u_view, u_extent;
+    GLint u_mode, u_center, u_yaw, u_pitch, u_roll, u_scale, u_view, u_extent;
     GLint u_tex, u_use_tex, u_obj_pos, u_obj_rot, u_fog_range, u_alpha;
     GLuint vao, vbo;
     GLuint fbo, color, depth;
@@ -98,6 +98,7 @@ static const char *VERT_SRC =
     "uniform vec3 u_center;\n"
     "uniform float u_yaw;\n"
     "uniform float u_pitch;\n"
+    "uniform float u_roll;\n"
     "uniform float u_scale;\n"
     "uniform vec2 u_view;\n"
     "uniform float u_extent;\n"
@@ -137,6 +138,14 @@ static const char *VERT_SRC =
     "    float zr = -sy * p.x + cy * p.z;\n"
     "    float yr = cp * p.y - sp * zr;\n"
     "    float zc = sp * p.y + cp * zr;\n"
+    "    if (u_roll != 0.0) {\n"
+    "        float cr = cos(u_roll);\n"
+    "        float sr = sin(u_roll);\n"
+    "        float rx = cr * xr - sr * yr;\n"
+    "        float ry = sr * xr + cr * yr;\n"
+    "        xr = rx;\n"
+    "        yr = ry;\n"
+    "    }\n"
     "    v_n = wn;\n"
     "    if (u_mode == 2) {\n"
     "        float cam_d = u_extent;\n"
@@ -166,11 +175,15 @@ static const char *FRAG_SRC =
     "uniform int u_use_tex;\n"
     "uniform int u_mode;\n"
     "uniform vec2 u_fog_range;\n"
+    "uniform float u_roll;\n"
+    "uniform vec2 u_view;\n"
     "uniform float u_alpha;\n"
     "layout(location = 0) out vec4 frag;\n"
     "void main() {\n"
     "    if (u_mode == 3) {\n"
-    "        float ndc_y = v_uv.y * 2.0 - 1.0;\n"
+    "        float nx = (v_uv.x * 2.0 - 1.0) * (u_view.x / max(1.0, u_view.y));\n"
+    "        float ny = v_uv.y * 2.0 - 1.0;\n"
+    "        float ndc_y = (u_roll != 0.0) ? (-nx * sin(u_roll) + ny * cos(u_roll)) : ny;\n"
     "        float t = clamp((ndc_y - u_fog_range.x) / max(0.05, 1.0 - u_fog_range.x), 0.0, 1.0);\n"
     "        vec3 horizon = vec3(0.76, 0.83, 0.92);\n"
     "        vec3 zenith  = vec3(0.32, 0.46, 0.82);\n"
@@ -402,6 +415,7 @@ GlView *gl_create(char *err, size_t err_size) {
     view->u_center = glGetUniformLocation(program, "u_center");
     view->u_yaw = glGetUniformLocation(program, "u_yaw");
     view->u_pitch = glGetUniformLocation(program, "u_pitch");
+    view->u_roll = glGetUniformLocation(program, "u_roll");
     view->u_scale = glGetUniformLocation(program, "u_scale");
     view->u_view = glGetUniformLocation(program, "u_view");
     view->u_extent = glGetUniformLocation(program, "u_extent");
@@ -1155,12 +1169,14 @@ static void draw_ocean_quad(const GlView *view, float cx, float cz, float half_s
 }
 
 static void draw_terrain_scene(GlView *view, float cx, float cy, float cz,
-                               float cam_d, float yaw, float pitch, int which, int wire) {
+                               float cam_d, float yaw, float pitch, float roll, int which, int wire) {
     static const float IDENT[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
     float far_fog = fmaxf(view->terrain_span * 0.52f, 17500.f) + cam_d * 1.1f;
     float near_fog = fmaxf(far_fog * 0.15f, cam_d * 0.95f);
     float ocean_span = fmaxf(far_fog * 6.f, cam_d * 8.f);
     int i;
+    glUniform1f(view->u_roll, roll);
+    glUniform2f(view->u_view, (float)view->width, (float)view->height);
     if (!wire) {
         draw_sky_quad(view, pitch);
     }
@@ -1237,7 +1253,7 @@ static void draw_terrain_scene(GlView *view, float cx, float cy, float cz,
 }
 
 void gl_draw_free(GlView *view, float cam_x, float cam_y, float cam_z,
-                  float yaw, float pitch, int which, int wire) {
+                  float yaw, float pitch, float roll, int which, int wire) {
     static const float IDENT[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
     if (!view || !view->fbo || !view->program || !view->is_terrain) {
         return;
@@ -1252,7 +1268,7 @@ void gl_draw_free(GlView *view, float cam_x, float cam_y, float cam_z,
     glActiveTexture(GL_TEXTURE0);
     glUniform3f(view->u_obj_pos, 0.f, 0.f, 0.f);
     glUniformMatrix3fv(view->u_obj_rot, 1, GL_FALSE, IDENT);
-    draw_terrain_scene(view, cam_x, cam_y, cam_z, 0.f, yaw, pitch, which, wire);
+    draw_terrain_scene(view, cam_x, cam_y, cam_z, 0.f, yaw, pitch, roll, which, wire);
 }
 
 void gl_draw(GlView *view, float yaw, float pitch, float zoom, int which, int wire) {
@@ -1275,6 +1291,7 @@ void gl_draw(GlView *view, float yaw, float pitch, float zoom, int which, int wi
     glActiveTexture(GL_TEXTURE0);
     glUniform3f(view->u_obj_pos, 0.f, 0.f, 0.f);
     glUniformMatrix3fv(view->u_obj_rot, 1, GL_FALSE, IDENT);
+    glUniform1f(view->u_roll, 0.f);
     glUniform2f(view->u_fog_range, 0.f, 0.f);
     if (view->is_picture) {
         if (!view->picture) {
@@ -1293,7 +1310,7 @@ void gl_draw(GlView *view, float yaw, float pitch, float zoom, int which, int wi
     extent = view->extent > 1e-6f ? view->extent : 1.f;
     if (view->is_terrain) {
         float cam_d = extent * 0.85f / (zoom > 0.05f ? zoom : 0.05f);
-        draw_terrain_scene(view, view->cx, view->cy, view->cz, cam_d, yaw, pitch, which, wire);
+        draw_terrain_scene(view, view->cx, view->cy, view->cz, cam_d, yaw, pitch, 0.f, which, wire);
         return;
     }
     scale = (float)(view->width < view->height ? view->width : view->height) * 0.42f / extent * zoom;
