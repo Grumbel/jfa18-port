@@ -30,6 +30,7 @@ typedef struct {
     uint16_t tex;      /* index into textures, or 0xffff */
     uint8_t has_color; /* 1 if color_idx holds an OBJPAL.PCX index (0x300/0x301) */
     uint8_t color_idx;
+    int8_t spin_idx;   /* -1 static, else index into TdgMesh.spinners */
     uint32_t first;
     uint16_t count;
 } TdgFace;
@@ -54,6 +55,11 @@ typedef struct {
 } TdgSocket;
 
 typedef struct {
+    uint16_t slot;
+    float x, y, z;     /* model-space rotation pivot around +Y */
+} TdgSpinner;
+
+typedef struct {
     float radius;
     uint16_t flags; /* low word of the dword at file offset 0x10 */
     TdgVec *verts;
@@ -71,6 +77,8 @@ typedef struct {
     uint32_t npoints;
     TdgSocket *sockets;
     uint32_t nsockets;
+    TdgSpinner spinners[8];
+    uint32_t nspinners;
     uint32_t dropped; /* faces rejected because an index was out of range */
 } TdgMesh;
 

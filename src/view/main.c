@@ -964,6 +964,7 @@ int main(int argc, char **argv) {
                 pitch = 0.22f;
             }
         }
+        gl_set_sim_time(gl, sim_time);
         if (cockpit && view.world.nfocuses > 0) {
             float ex, ey, ez, cyaw, cpitch, croll;
             cockpit_eye(&view, focus_idx, &ex, &ey, &ez, &cyaw, &cpitch, &croll);
@@ -1175,6 +1176,7 @@ int main(int argc, char **argv) {
                 }
                 if (playing && view.mission.nflights > 0) {
                     sim_time += dt * sim_scale;
+                    gl_set_sim_time(gl, sim_time);
                     world_update_mission(&view.world, &view.mission, &view.terrain, sim_time);
                     gl_update_instances(gl, &view.world);
                     if (!free_fly && view.world.nfocuses > 0) {

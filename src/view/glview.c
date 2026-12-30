@@ -23,6 +23,7 @@ typedef struct {
     uint32_t count;
     GLuint tex;
     uint16_t kind;
+    int8_t spin_idx;
 } Batch;
 
 typedef struct {
@@ -35,6 +36,8 @@ typedef struct {
     int nlverts;
     GLuint pvao, pvbo;
     int npverts;
+    TdgSpinner spinners[8];
+    int nspinners;
 } GlModel;
 
 typedef struct {
@@ -80,6 +83,9 @@ struct GlView {
     uint32_t hud_bsize;
     uint8_t *hud_bits;
     int has_hud_font;
+    TdgSpinner spinners[8];
+    int nspinners;
+    float sim_time;
 };
 
 static void set_err(char *err, size_t n, const char *msg) {
@@ -550,12 +556,14 @@ static void upload_mesh_buffers(const TdgMesh *mesh, const Image *textures,
         }
         if (nbatches == 0 ||
             batches[nbatches - 1].tex != tex ||
-            batches[nbatches - 1].kind != face->kind) {
+            batches[nbatches - 1].kind != face->kind ||
+            batches[nbatches - 1].spin_idx != face->spin_idx) {
             Batch *batch = &batches[nbatches++];
             batch->first = cursor;
             batch->count = 0;
             batch->tex = tex;
             batch->kind = face->kind;
+            batch->spin_idx = face->spin_idx;
         }
         for (k = 2; k < face->count; k++) {
             const TdgCorner *c0 = &mesh->corners[face->first];
@@ -662,6 +670,8 @@ void gl_set_mesh(GlView *view, const TdgMesh *mesh, const Image *textures) {
     upload_mesh_extras(mesh,
                        &view->mesh_lvao, &view->mesh_lvbo, &view->mesh_nlverts,
                        &view->mesh_pvao, &view->mesh_pvbo, &view->mesh_npverts);
+    memcpy(view->spinners, mesh->spinners, sizeof view->spinners);
+    view->nspinners = (int)mesh->nspinners;
 }
 
 void gl_add_attachment(GlView *view, const TdgMesh *mesh, const Image *textures,
@@ -932,6 +942,8 @@ void gl_set_terrain(GlView *view, const TerrainPatch *t, const WorldScene *world
                 upload_mesh_extras(&world->models[i].mesh,
                                    &gm->lvao, &gm->lvbo, &gm->nlverts,
                                    &gm->pvao, &gm->pvbo, &gm->npverts);
+                memcpy(gm->spinners, world->models[i].mesh.spinners, sizeof gm->spinners);
+                gm->nspinners = (int)world->models[i].mesh.nspinners;
             }
             view->ninstances = world->ninstances;
             for (i = 0; i < world->ninstances; i++) {
@@ -1000,6 +1012,10 @@ void gl_update_instances(GlView *view, const WorldScene *world) {
     }
 }
 
+void gl_set_sim_time(GlView *view, float sim_time_sec) {
+    if (view) view->sim_time = sim_time_sec;
+}
+
 void gl_set_focus(GlView *view, float x, float y, float z, float extent) {
     if (!view) return;
     view->cx = x;
@@ -1043,7 +1059,10 @@ static void upload_picture_quad(GlView *view) {
     glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)sizeof quad, quad, GL_STATIC_DRAW);
 }
 
-static void draw_batches(const GlView *view, const Batch *batches, int nbatches, int which, int wire) {
+static void draw_batches(const GlView *view, const Batch *batches, int nbatches,
+                         int which, int wire,
+                         const TdgSpinner *spinners, int nspinners,
+                         const float base_pos[3], const float base_rot[9]) {
     int i, pass, has_glass = 0;
     for (pass = 0; pass < 2; pass++) {
         if (pass == 1) {
@@ -1057,6 +1076,7 @@ static void draw_batches(const GlView *view, const Batch *batches, int nbatches,
         }
         for (i = 0; i < nbatches; i++) {
             const Batch *batch = &batches[i];
+            int spun = 0;
             if (batch->kind == 0x504) {
                 if (pass == 0) { has_glass = 1; continue; }
                 if (!(which & 2)) continue;
@@ -1076,7 +1096,36 @@ static void draw_batches(const GlView *view, const Batch *batches, int nbatches,
             } else {
                 glUniform1i(view->u_use_tex, 0);
             }
+            if (spinners && batch->spin_idx >= 0 && batch->spin_idx < nspinners &&
+                view->sim_time != 0.f) {
+                const TdgSpinner *sp = &spinners[batch->spin_idx];
+                float ang = view->sim_time * (sp->slot == 5 ? 3.1f : 1.8f);
+                float ca = cosf(ang), sa = sinf(ang);
+                float ox = sp->x - (ca * sp->x + sa * sp->z);
+                float oz = sp->z - (-sa * sp->x + ca * sp->z);
+                float nm[9];
+                /* Column-major base_rot * Ry(ang) */
+                nm[0] = base_rot[0] * ca - base_rot[6] * sa;
+                nm[1] = base_rot[1] * ca - base_rot[7] * sa;
+                nm[2] = base_rot[2] * ca - base_rot[8] * sa;
+                nm[3] = base_rot[3];
+                nm[4] = base_rot[4];
+                nm[5] = base_rot[5];
+                nm[6] = base_rot[0] * sa + base_rot[6] * ca;
+                nm[7] = base_rot[1] * sa + base_rot[7] * ca;
+                nm[8] = base_rot[2] * sa + base_rot[8] * ca;
+                glUniform3f(view->u_obj_pos,
+                            base_pos[0] + base_rot[0] * ox + base_rot[6] * oz,
+                            base_pos[1] + base_rot[1] * ox + base_rot[7] * oz,
+                            base_pos[2] + base_rot[2] * ox + base_rot[8] * oz);
+                glUniformMatrix3fv(view->u_obj_rot, 1, GL_FALSE, nm);
+                spun = 1;
+            }
             glDrawArrays(GL_TRIANGLES, (GLint)batch->first, (GLsizei)batch->count);
+            if (spun) {
+                glUniform3f(view->u_obj_pos, base_pos[0], base_pos[1], base_pos[2]);
+                glUniformMatrix3fv(view->u_obj_rot, 1, GL_FALSE, base_rot);
+            }
         }
         if (pass == 1) {
             glUniform1f(view->u_alpha, 1.f);
@@ -1209,7 +1258,10 @@ static void draw_terrain_scene(GlView *view, float cx, float cy, float cz,
     glBindVertexArray(view->vao);
     glEnable(GL_POLYGON_OFFSET_FILL);
     glPolygonOffset(1.0f, 2.0f);
-    draw_batches(view, view->batches, view->nbatches, which, wire);
+    {
+        static const float ZERO[3] = {0, 0, 0};
+        draw_batches(view, view->batches, view->nbatches, which, wire, NULL, 0, ZERO, IDENT);
+    }
     glDisable(GL_POLYGON_OFFSET_FILL);
     for (i = 0; i < view->ninstances; i++) {
         const GlInstance *inst = &view->instances[i];
@@ -1226,8 +1278,10 @@ static void draw_terrain_scene(GlView *view, float cx, float cy, float cz,
         glUniform3f(view->u_obj_pos, inst->x, inst->y, inst->z);
         glUniformMatrix3fv(view->u_obj_rot, 1, GL_FALSE, m);
         if (gm->nbatches) {
+            float pos3[3] = {inst->x, inst->y, inst->z};
             glBindVertexArray(gm->vao);
-            draw_batches(view, gm->batches, gm->nbatches, which, wire);
+            draw_batches(view, gm->batches, gm->nbatches, which, wire,
+                         gm->spinners, gm->nspinners, pos3, m);
         }
         if (gm->lvao && gm->nlverts > 0) {
             glUniform1i(view->u_use_tex, 0);
@@ -1329,7 +1383,11 @@ void gl_draw(GlView *view, float yaw, float pitch, float zoom, int which, int wi
         glDepthFunc(GL_LESS);
     }
     glBindVertexArray(view->vao);
-    draw_batches(view, view->batches, view->nbatches, which, wire);
+    {
+        static const float ZERO[3] = {0, 0, 0};
+        draw_batches(view, view->batches, view->nbatches, which, wire,
+                     view->spinners, view->nspinners, ZERO, IDENT);
+    }
     if (view->mesh_lvao && view->mesh_nlverts > 0) {
         glUniform1i(view->u_use_tex, 0);
         glBindVertexArray(view->mesh_lvao);
@@ -1358,8 +1416,10 @@ void gl_draw(GlView *view, float yaw, float pitch, float zoom, int which, int wi
             glUniform3f(view->u_obj_pos, inst->x, inst->y, inst->z);
             glUniformMatrix3fv(view->u_obj_rot, 1, GL_FALSE, m);
             if (gm->nbatches) {
+                float pos3[3] = {inst->x, inst->y, inst->z};
                 glBindVertexArray(gm->vao);
-                draw_batches(view, gm->batches, gm->nbatches, which, wire);
+                draw_batches(view, gm->batches, gm->nbatches, which, wire,
+                             gm->spinners, gm->nspinners, pos3, m);
             }
             if (gm->lvao && gm->nlverts > 0) {
                 glUniform1i(view->u_use_tex, 0);

@@ -27,6 +27,8 @@ void gl_add_attachment(GlView *view, const TdgMesh *mesh, const Image *textures,
 void gl_set_terrain(GlView *view, const TerrainPatch *terrain, const WorldScene *world);
 /* Updates instance transforms in-place after world_update_mission(). */
 void gl_update_instances(GlView *view, const WorldScene *world);
+/* Sets simulation time (seconds) for continuous 0x30000 spinners. */
+void gl_set_sim_time(GlView *view, float sim_time_sec);
 void gl_set_focus(GlView *view, float x, float y, float z, float extent);
 void gl_set_image(GlView *view, const Image *image);
 

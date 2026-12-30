@@ -73,6 +73,9 @@ typedef struct {
     float *acolors; /* section A, three floats, loader expansion applied */
     uint32_t nacolors;
     const int16_t *anim_state; /* optional 256-entry state (<0 = neutral) */
+    TdgSpinner spinners[8];
+    uint32_t nspinners;
+    int cur_spin;
     uint32_t dropped;
     int failed;
 } Parse;
@@ -170,6 +173,7 @@ static int add_face(Parse *p, uint16_t kind, uint16_t tex, int color_idx,
     f->tex = tex;
     f->has_color = (uint8_t)(color_idx >= 0 ? 1 : 0);
     f->color_idx = (uint8_t)(color_idx >= 0 ? (color_idx & 0xff) : 0);
+    f->spin_idx = (int8_t)p->cur_spin;
     f->first = p->ncorners;
     f->count = count;
     memcpy(p->corners + p->ncorners, corners, (size_t)count * sizeof *corners);
@@ -949,6 +953,7 @@ static int walk(Parse *p, uint32_t start, int depth) {
             /* Handler 0x5af460 places descendants at pivot + M * v with optional
                row scaling (flags & 0x38, float range at +0x14/+0x18). */
             int saved = p->nxform;
+            int saved_spin = p->cur_spin;
             uint16_t val = ru16(p->b + payload);
             uint16_t piv = ru16(p->b + payload + 2);
             uint16_t mode = ru16(p->b + payload + 4);
@@ -977,12 +982,26 @@ static int walk(Parse *p, uint32_t start, int depth) {
                 x->x = p->verts[piv].x;
                 x->y = p->verts[piv].y;
                 x->z = p->verts[piv].z;
+                /* Tag continuous 360-deg +Y spinners (0x0000..0xff00) for live rotation. */
+                if (!p->anim_state && mode == 0 && p->nspinners < 8 &&
+                    ru16(p->b + payload + 0x08) == 0 && ru16(p->b + payload + 0x0a) == 0xff00u &&
+                    ru16(p->b + payload + 0x0c) == 0 && ru16(p->b + payload + 0x0e) == 0 &&
+                    ru16(p->b + payload + 0x10) == 0 && ru16(p->b + payload + 0x12) == 0) {
+                    TdgSpinner *sp = &p->spinners[p->nspinners];
+                    sp->slot = slot;
+                    sp->x = p->verts[piv].x;
+                    sp->y = p->verts[piv].y;
+                    sp->z = p->verts[piv].z;
+                    p->cur_spin = (int)p->nspinners++;
+                }
             }
             if (val && follow(p, resolve(p, payload, val), depth)) {
                 p->nxform = saved;
+                p->cur_spin = saved_spin;
                 return -1;
             }
             p->nxform = saved;
+            p->cur_spin = saved_spin;
         } else if (typ == 0x80000 || typ == 0x60000 ||
                    typ == 0xd0000 || typ == 0xf0000) {
             uint16_t val = ru16(p->b + payload);
@@ -1178,6 +1197,7 @@ int tdg_load_state(const uint8_t *bytes, size_t size, const int16_t *anim_state,
     parse.b = bytes;
     parse.n = size;
     parse.anim_state = anim_state;
+    parse.cur_spin = -1;
     parse.stored = stored;
     parse.table = table;
     parse.ntable = table_count;
@@ -1260,6 +1280,8 @@ int tdg_load_state(const uint8_t *bytes, size_t size, const int16_t *anim_state,
     mesh->npoints = parse.npoints;
     mesh->sockets = parse.sockets;
     mesh->nsockets = parse.nsockets;
+    memcpy(mesh->spinners, parse.spinners, sizeof mesh->spinners);
+    mesh->nspinners = parse.nspinners;
     mesh->dropped = parse.dropped;
     return 0;
 }
