@@ -313,6 +313,7 @@ static void usage(void) {
             "  --focus N       Mission entity index to focus (Tab/[ / ] cycles)\n"
             "  --time SEC      Advance mission playback to SEC seconds\n"
             "  --chase         Lock camera behind focused flight/ship heading\n"
+            "  --cockpit       First-person pilot eye view with HUD (V toggles)\n"
             "  --hud           Draw F/A-18E HUD overlay (H toggles; auto in --chase)\n"
             "  --loadout FILE  Attach .LOT weapon stores to standalone aircraft .3dg\n"
             "  --state S=V     Set .3dg anim_state slot S (0..255) to V (0..255)\n"
@@ -540,6 +541,35 @@ static void fill_hud_data(const View *view, int focus_idx, float sim_time, HudDa
     }
 }
 
+static void cockpit_eye(const View *view, int focus_idx,
+                        float *ex, float *ey, float *ez,
+                        float *yaw, float *pitch) {
+    int i;
+    for (i = 0; i < view->world.ninstances; i++) {
+        const WorldInstance *wi = &view->world.instances[i];
+        if (wi->focus_idx != focus_idx) continue;
+        {
+            float p = wi->rot[0], r = wi->rot[1], y = wi->rot[2];
+            float cx = cosf(p), sx = sinf(p), cz = cosf(r), sz = sinf(r);
+            float cy = cosf(y), sy = sinf(y);
+            /* Local pilot eye above nose behind HUD glass: (0, 0.85, -3.10) */
+            float lx = 0.f, ly = 0.85f, lz = -3.10f;
+            if (wi->anim_kind == 2) { ly = 18.f; lz = -30.f; }
+            *ex = wi->x + (cy * cz + sy * sx * sz) * lx + (-cy * sz + sy * sx * cz) * ly + (sy * cx) * lz;
+            *ey = wi->y + (cx * sz) * lx + (cx * cz) * ly + (-sx) * lz;
+            *ez = wi->z + (-sy * cz + cy * sx * sz) * lx + (sy * sz + cy * sx * cz) * ly + (cy * cx) * lz;
+            *yaw = -y;
+            *pitch = -p;
+            return;
+        }
+    }
+    *ex = view->world.focuses[focus_idx].x;
+    *ey = view->world.focuses[focus_idx].y;
+    *ez = view->world.focuses[focus_idx].z;
+    *yaw = -view->world.focuses[focus_idx].yaw;
+    *pitch = 0.f;
+}
+
 static void upload_view(GlView *gl, const View *view);
 
 static void apply_focus(View *view, GlView *gl, SDL_Window *window,
@@ -717,7 +747,7 @@ int main(int argc, char **argv) {
     int wire = 0, which = 3, check = 0;
     int region_x = 720, region_y = 2480, has_region = 0, patch = 128, focus_idx = 0;
     float sim_time = 0.f, sim_scale = 8.f;
-    int playing = 0, chase = 0, show_hud = 0;
+    int playing = 0, chase = 0, cockpit = 0, show_hud = 0;
     int i;
     for (i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "-h") || !strcmp(argv[i], "--help")) {
@@ -755,6 +785,11 @@ int main(int argc, char **argv) {
             sim_time = (float)atof(argv[++i]);
         } else if (!strcmp(argv[i], "--chase")) {
             chase = 1;
+            cockpit = 0;
+            show_hud = 1;
+        } else if (!strcmp(argv[i], "--cockpit")) {
+            cockpit = 1;
+            chase = 0;
             show_hud = 1;
         } else if (!strcmp(argv[i], "--hud")) {
             show_hud = 1;
@@ -927,7 +962,13 @@ int main(int argc, char **argv) {
                 pitch = 0.22f;
             }
         }
-        gl_draw(gl, yaw, pitch, zoom, which, wire);
+        if (cockpit && view.world.nfocuses > 0) {
+            float ex, ey, ez, cyaw, cpitch;
+            cockpit_eye(&view, focus_idx, &ex, &ey, &ez, &cyaw, &cpitch);
+            gl_draw_free(gl, ex, ey, ez, cyaw, cpitch, which, wire);
+        } else {
+            gl_draw(gl, yaw, pitch, zoom, which, wire);
+        }
         if (show_hud && view.world.nfocuses > 0) {
             HudData hud;
             fill_hud_data(&view, focus_idx, sim_time, &hud);
@@ -964,11 +1005,22 @@ int main(int argc, char **argv) {
                         } else if (key == SDLK_C && view.world.nfocuses > 0) {
                             chase = !chase;
                             if (chase) {
+                                cockpit = 0;
                                 free_fly = 0;
+                                show_hud = 1;
                                 yaw = -view.world.focuses[focus_idx].yaw;
                                 pitch = 0.22f;
                             }
                             printf("  camera: %s\n", chase ? "chase" : "orbit");
+                            redraw = 1;
+                        } else if (key == SDLK_V && view.world.nfocuses > 0) {
+                            cockpit = !cockpit;
+                            if (cockpit) {
+                                chase = 0;
+                                free_fly = 0;
+                                show_hud = 1;
+                            }
+                            printf("  camera: %s\n", cockpit ? "cockpit" : "orbit");
                             redraw = 1;
                         } else if (key == SDLK_F && view.is_terrain) {
                             free_fly = !free_fly;
@@ -1153,6 +1205,10 @@ int main(int argc, char **argv) {
                 if (redraw) {
                     if (free_fly && view.is_terrain) {
                         gl_draw_free(gl, cam_x, cam_y, cam_z, yaw, pitch, which, wire);
+                    } else if (cockpit && view.world.nfocuses > 0) {
+                        float ex, ey, ez, cyaw, cpitch;
+                        cockpit_eye(&view, focus_idx, &ex, &ey, &ez, &cyaw, &cpitch);
+                        gl_draw_free(gl, ex, ey, ez, cyaw, cpitch, which, wire);
                     } else {
                         gl_draw(gl, yaw, pitch, zoom, which, wire);
                     }
