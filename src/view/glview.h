@@ -57,6 +57,10 @@ typedef struct {
     int wp_idx, wp_total;
     float wp_dist_nm;
     float wp_brg_deg;
+    int has_clock;
+    int clock_h, clock_m, clock_s;
+    char area_name[32];
+    float area_dist_nm;
 } HudData;
 
 /* Loads a Cockpits .FNT BBF2 1-bpp bitmap font for the HUD overlay. */

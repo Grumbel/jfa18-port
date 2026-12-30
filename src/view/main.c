@@ -545,6 +545,71 @@ static void fill_hud_data(const View *view, int focus_idx, float sim_time, HudDa
         }
         break;
     }
+    if (view->mission.has_env) {
+        int tot = view->mission.time_hour * 3600 + view->mission.time_min * 60 +
+                  (int)(sim_time > 0.f ? sim_time : 0.f);
+        tot = ((tot % 86400) + 86400) % 86400;
+        hud->has_clock = 1;
+        hud->clock_h = tot / 3600;
+        hud->clock_m = (tot / 60) % 60;
+        hud->clock_s = tot % 60;
+    }
+    /* Nearest NCAPELAB.DAT theater landmark (airbase, city, or sea/fjord). */
+    if (view->mission.game_root[0]) {
+        typedef struct { char name[32]; float wx, wz; uint32_t kind; } NavLbl;
+        static NavLbl lbls[64];
+        static int nlbls = -1;
+        if (nlbls < 0) {
+            char lpath[1280];
+            FILE *lf;
+            nlbls = 0;
+            snprintf(lpath, sizeof lpath, "%s/Data/NCAPELAB.DAT", view->mission.game_root);
+            lf = fopen(lpath, "rb");
+            if (lf) {
+                uint8_t hdr[20];
+                if (fread(hdr, 1, 20, lf) == 20 && memcmp(hdr, "WLF\0", 4) == 0) {
+                    uint32_t cnt = (uint32_t)hdr[16] | ((uint32_t)hdr[17] << 8) |
+                                   ((uint32_t)hdr[18] << 16) | ((uint32_t)hdr[19] << 24);
+                    uint32_t li;
+                    uint8_t rec[376];
+                    for (li = 0; li < cnt && nlbls < 64; li++) {
+                        int32_t rx, rz;
+                        uint32_t kind;
+                        if (fread(rec, 1, 376, lf) != 376) break;
+                        kind = (uint32_t)rec[0x13c] | ((uint32_t)rec[0x13d] << 8) |
+                               ((uint32_t)rec[0x13e] << 16) | ((uint32_t)rec[0x13f] << 24);
+                        if (kind == 0) continue; /* skip broad country names */
+                        rx = (int32_t)((uint32_t)rec[0x118] | ((uint32_t)rec[0x119] << 8) |
+                                       ((uint32_t)rec[0x11a] << 16) | ((uint32_t)rec[0x11b] << 24));
+                        rz = (int32_t)((uint32_t)rec[0x120] | ((uint32_t)rec[0x121] << 8) |
+                                       ((uint32_t)rec[0x122] << 16) | ((uint32_t)rec[0x123] << 24));
+                        memcpy(lbls[nlbls].name, rec, 31);
+                        lbls[nlbls].name[31] = 0;
+                        lbls[nlbls].wx = (float)rx * 0.17411f;
+                        lbls[nlbls].wz = (float)rz * 0.17411f;
+                        lbls[nlbls].kind = kind;
+                        nlbls++;
+                    }
+                }
+                fclose(lf);
+            }
+        }
+        {
+            const float nm_units = 6076.12f * 0.17411f;
+            float best_d = 1e30f;
+            int li, best_i = -1;
+            for (li = 0; li < nlbls; li++) {
+                float dx = wf->wx - lbls[li].wx;
+                float dz = wf->wz - lbls[li].wz;
+                float d = dx * dx + dz * dz;
+                if (d < best_d) { best_d = d; best_i = li; }
+            }
+            if (best_i >= 0) {
+                snprintf(hud->area_name, sizeof hud->area_name, "%s", lbls[best_i].name);
+                hud->area_dist_nm = sqrtf(best_d) / nm_units;
+            }
+        }
+    }
 }
 
 static void cockpit_eye(const View *view, int focus_idx,

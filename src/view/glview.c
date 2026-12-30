@@ -1934,9 +1934,43 @@ void gl_draw_hud(GlView *view, const HudData *hud) {
         float cr = cosf(hud->roll_deg * 0.0174532925f);
         float sr = sinf(hud->roll_deg * 0.0174532925f);
         int deg;
-        hud_seg(&hb, cx - 22.f, cy, cx - 7.f, cy, 1.5f, hr, hg, hb_c);
-        hud_seg(&hb, cx + 7.f, cy, cx + 22.f, cy, 1.5f, hr, hg, hb_c);
-        hud_box(&hb, cx - 5.f, cy - 5.f, cx + 5.f, cy + 5.f, 1.5f, hr, hg, hb_c);
+        /* Authentic F/A-18E flight-path marker (velocity vector) circle + wings + tail. */
+        {
+            const float rad = 6.f;
+            int k;
+            for (k = 0; k < 12; k++) {
+                float a0 = (float)k * (6.2831853f / 12.f);
+                float a1 = (float)(k + 1) * (6.2831853f / 12.f);
+                hud_seg(&hb, cx + cosf(a0) * rad, cy + sinf(a0) * rad,
+                        cx + cosf(a1) * rad, cy + sinf(a1) * rad, 1.5f, hr, hg, hb_c);
+            }
+            hud_seg(&hb, cx - 18.f, cy, cx - rad, cy, 1.5f, hr, hg, hb_c);
+            hud_seg(&hb, cx + rad, cy, cx + 18.f, cy, 1.5f, hr, hg, hb_c);
+            hud_seg(&hb, cx, cy - rad, cx, cy - 12.f, 1.5f, hr, hg, hb_c);
+        }
+        /* Bank-angle indicator arc at bottom of HUD center (ticks at 0, +/-10, 20, 30, 45). */
+        {
+            static const int TICKS[9] = {-45, -30, -20, -10, 0, 10, 20, 30, 45};
+            const float arc_r = 112.f;
+            int ti;
+            float rrad = hud->roll_deg * 0.0174532925f;
+            for (ti = 0; ti < 9; ti++) {
+                float a = ((float)TICKS[ti] + 90.f) * 0.0174532925f;
+                float tl = (TICKS[ti] == 0 || TICKS[ti] == -30 || TICKS[ti] == 30) ? 8.f : 5.f;
+                hud_seg(&hb, cx + cosf(a) * arc_r, cy + sinf(a) * arc_r,
+                        cx + cosf(a) * (arc_r + tl), cy + sinf(a) * (arc_r + tl),
+                        1.2f, hr, hg, hb_c);
+            }
+            {
+                float ba = rrad + 1.5707963f;
+                float px = cx + cosf(ba) * (arc_r - 2.f);
+                float py = cy + sinf(ba) * (arc_r - 2.f);
+                hud_seg(&hb, px, py, px - cosf(ba) * 6.f - sinf(ba) * 4.f,
+                        py - sinf(ba) * 6.f + cosf(ba) * 4.f, 1.5f, hr, hg, hb_c);
+                hud_seg(&hb, px, py, px - cosf(ba) * 6.f + sinf(ba) * 4.f,
+                        py - sinf(ba) * 6.f - cosf(ba) * 4.f, 1.5f, hr, hg, hb_c);
+            }
+        }
         for (deg = -20; deg <= 20; deg += 5) {
             float dy = (hud->pitch_deg - (float)deg) * 5.f;
             float inner = (deg == 0) ? 30.f : 26.f;
@@ -1969,6 +2003,16 @@ void gl_draw_hud(GlView *view, const HudData *hud) {
             hud_text(view, &hb, rx - 30.f, cy + 44.f, buf, 1.5f, hr, hg, hb_c);
             snprintf(buf, sizeof buf, "%.1f NM", hud->wp_dist_nm);
             hud_text(view, &hb, rx - 30.f, cy + 60.f, buf, 1.5f, hr, hg, hb_c);
+        }
+        if (hud->has_clock) {
+            snprintf(buf, sizeof buf, "%02d:%02d:%02dZ",
+                     hud->clock_h, hud->clock_m, hud->clock_s);
+            hud_text(view, &hb, 18.f, h - 46.f, buf, 1.5f, hr, hg, hb_c);
+        }
+        if (hud->area_name[0]) {
+            snprintf(buf, sizeof buf, "%s %.1f NM", hud->area_name, hud->area_dist_nm);
+            hud_text(view, &hb, w - 18.f - hud_text_w(view, buf, 1.5f), h - 44.f,
+                     buf, 1.5f, hr, hg, hb_c);
         }
         if (hud->loadout[0]) {
             hud_text(view, &hb, w - 18.f - hud_text_w(view, hud->loadout, 1.5f), h - 24.f,

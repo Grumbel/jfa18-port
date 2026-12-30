@@ -406,7 +406,7 @@ header: `char magic[4]`, `u32 date_mmddyy` (`71697` = 07/16/97,
 | `FWEAPDB.DAT` | `DBF\0` | 200 | 300 | 200/200 | `+4` name, `+120` (`0x78`) `.3dg` stem |
 | `FLOADDB.DAT` | `DBF\0` | 42 | 3440 | — | Weapon loadouts (standard) |
 | `FNLOADDB.DAT` | `DBF\0` | 46 | 18640 | — | `+0` id, `+4` name, `+0x24` `n_presets`, `+0x28` + `p*0x26c` (`+0` label, `+0x20` `n_stations`, `+0x2c + s*28`: `+0` station, `+20` `FWEAPDB` id, `+24` count) |
-| `NCAPELAB.DAT` | `WLF\0` | 53 | 376 | — | `+0` label[280], `+0x118` `i32 x_ft`, `+0x11c` `i32 y_ft (-1)`, `+0x120` `i32 z_ft`, `+0x124..+0x13c` display metrics |
+| `NCAPELAB.DAT` | `WLF\0` | 53 | 376 | — | `+0` label[280], `+0x118` `i32 x_ft`, `+0x11c` `i32 y_ft (-1)`, `+0x120` `i32 z_ft`, `+0x124..+0x138` display metrics, `+0x13c` kind (`0` country, `1` airbase, `2` city/town, `5` sea/fjord) |
 | `WLDLAB.DAT` | `WLF\0` | 1 | 376 | — | Same `WLF\0` layout (`Mike International`) |
 | `FENCE.DAT` | `FNC\0` | 4 | 804 | — | `+0` `u32 n_pts (<=100)`, `+4` `100 x (i32 x_ft, i32 z_ft)` |
 | `FENCE2.DAT` | `FNC\0` | 5 | 804 | — | Same `FNC\0` layout (`n_pts` = 32, 0, 0, 13, 21) |
