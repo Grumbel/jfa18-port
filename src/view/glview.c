@@ -754,8 +754,16 @@ void gl_set_terrain(GlView *view, const TerrainPatch *t, const WorldScene *world
                     int k, rr, cc;
                     float nrm[4][3];
                     TdgVec p00, p10, p01, p11;
-                    if (gc0 >= ix0 && gc1 <= ix1 && gr0 >= iy0 && gr1 <= iy1) {
+                    if (gc0 < ix1 && gc1 > ix0 && gr0 < iy1 && gr1 > iy0) {
                         continue;
+                    }
+                    /* Weld the +X/+Z outer boundary column/row flush onto ix1/iy1
+                       so there is zero 1-cell gap when (size - 1) is not a multiple of ost. */
+                    if (gc0 > ix1 && gc0 < ix1 + ost) {
+                        gc0 = ix1;
+                    }
+                    if (gr0 > iy1 && gr0 < iy1 + ost) {
+                        gr0 = iy1;
                     }
                     x0 = (float)gc0 * cs - pcx; x1 = (float)gc1 * cs - pcx;
                     z0 = (float)gr0 * cs - pcz; z1 = (float)gr1 * cs - pcz;

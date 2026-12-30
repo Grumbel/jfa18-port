@@ -313,8 +313,10 @@ int terrain_load_patch(const char *smp_path, int cx, int cy, int size,
         enum { OSZ = 65, OSTRIDE = 8, NTILES = 0x420 };
         uint8_t avg[NTILES * 3];
         int tid, r_o, c_o;
-        int oox = cx - (OSZ / 2) * OSTRIDE;
-        int ooy = cy - (OSZ / 2) * OSTRIDE;
+        int half_out = (OSZ / 2) * OSTRIDE;
+        int margin = ((half_out - size / 2) / OSTRIDE) * OSTRIDE;
+        int oox = out->origin_x - margin;
+        int ooy = out->origin_y - margin;
         FILE *sf;
         memset(avg, 0, sizeof avg);
         for (tid = 0; tid < NTILES; tid++) {
