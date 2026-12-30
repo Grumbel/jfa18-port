@@ -69,6 +69,8 @@ struct GlView {
     int nline_verts;
     GLuint outer_vao, outer_vbo;
     int nouter_verts;
+    GLuint road_vao, road_vbo;
+    int nroad_verts;
     GLuint mesh_lvao, mesh_lvbo;
     int mesh_nlverts;
     int mesh_l_first[9], mesh_l_count[9];
@@ -287,6 +289,9 @@ static void drop_assets(GlView *view) {
     if (view->outer_vbo) { glDeleteBuffers(1, &view->outer_vbo); view->outer_vbo = 0; }
     if (view->outer_vao) { glDeleteVertexArrays(1, &view->outer_vao); view->outer_vao = 0; }
     view->nouter_verts = 0;
+    if (view->road_vbo) { glDeleteBuffers(1, &view->road_vbo); view->road_vbo = 0; }
+    if (view->road_vao) { glDeleteVertexArrays(1, &view->road_vao); view->road_vao = 0; }
+    view->nroad_verts = 0;
     if (view->mesh_lvbo) { glDeleteBuffers(1, &view->mesh_lvbo); view->mesh_lvbo = 0; }
     if (view->mesh_lvao) { glDeleteVertexArrays(1, &view->mesh_lvao); view->mesh_lvao = 0; }
     view->mesh_nlverts = 0;
@@ -966,6 +971,74 @@ void gl_set_terrain(GlView *view, const TerrainPatch *t, const WorldScene *world
         }
     }
 
+    /* Build road overlay mesh from NCAPE.RDU 4x4 sub-cell LSB row-major masks. */
+    if (t->roads) {
+        size_t nbits = 0, rc = 0;
+        for (r = 0; r < n - 1; r++) {
+            for (c = 0; c < n - 1; c++) {
+                uint16_t m = t->roads[r * n + c];
+                if (!m) continue;
+                while (m) { nbits += (m & 1u); m >>= 1; }
+            }
+        }
+        if (nbits > 0) {
+            Vert *rv = malloc(nbits * 6u * sizeof *rv);
+            if (rv) {
+                const float rr_c = 0.44f, rg_c = 0.41f, rb_c = 0.36f;
+                for (r = 0; r < n - 1; r++) {
+                    for (c = 0; c < n - 1; c++) {
+                        uint16_t m = t->roads[r * n + c];
+                        float x0, z0, h00, h10, h01, h11;
+                        int sr, sc;
+                        if (!m) continue;
+                        x0 = (float)c * cs - half;
+                        z0 = (float)r * cs - half;
+                        h00 = (float)t->height[r * n + c];
+                        h10 = (float)t->height[r * n + c + 1];
+                        h01 = (float)t->height[(r + 1) * n + c];
+                        h11 = (float)t->height[(r + 1) * n + c + 1];
+                        for (sr = 0; sr < 4; sr++) {
+                            for (sc = 0; sc < 4; sc++) {
+                                float u0, u1, v0, v1;
+                                TdgVec p00, p10, p11, p01;
+                                if (!(m & (1u << (sr * 4 + sc)))) continue;
+                                u0 = (float)sc * 0.25f;
+                                u1 = (float)(sc + 1) * 0.25f;
+                                v0 = (float)sr * 0.25f;
+                                v1 = (float)(sr + 1) * 0.25f;
+                                p00.x = x0 + u0 * cs; p00.z = z0 + v0 * cs;
+                                p10.x = x0 + u1 * cs; p10.z = z0 + v0 * cs;
+                                p11.x = x0 + u1 * cs; p11.z = z0 + v1 * cs;
+                                p01.x = x0 + u0 * cs; p01.z = z0 + v1 * cs;
+                                p00.y = (1-u0)*(1-v0)*h00 + u0*(1-v0)*h10 + (1-u0)*v0*h01 + u0*v0*h11 + 0.45f;
+                                p10.y = (1-u1)*(1-v0)*h00 + u1*(1-v0)*h10 + (1-u1)*v0*h01 + u1*v0*h11 + 0.45f;
+                                p11.y = (1-u1)*(1-v1)*h00 + u1*(1-v1)*h10 + (1-u1)*v1*h01 + u1*v1*h11 + 0.45f;
+                                p01.y = (1-u0)*(1-v1)*h00 + u0*(1-v1)*h10 + (1-u0)*v1*h01 + u0*v1*h11 + 0.45f;
+                                push_vert(&rv[rc++], &p00, 0, 0, 0, 1, 0, rr_c, rg_c, rb_c);
+                                push_vert(&rv[rc++], &p10, 0, 0, 0, 1, 0, rr_c, rg_c, rb_c);
+                                push_vert(&rv[rc++], &p11, 0, 0, 0, 1, 0, rr_c, rg_c, rb_c);
+                                push_vert(&rv[rc++], &p00, 0, 0, 0, 1, 0, rr_c, rg_c, rb_c);
+                                push_vert(&rv[rc++], &p11, 0, 0, 0, 1, 0, rr_c, rg_c, rb_c);
+                                push_vert(&rv[rc++], &p01, 0, 0, 0, 1, 0, rr_c, rg_c, rb_c);
+                            }
+                        }
+                    }
+                }
+                if (rc > 0) {
+                    glGenVertexArrays(1, &view->road_vao);
+                    glGenBuffers(1, &view->road_vbo);
+                    glBindVertexArray(view->road_vao);
+                    glBindBuffer(GL_ARRAY_BUFFER, view->road_vbo);
+                    setup_vao_attribs();
+                    glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(rc * sizeof *rv), rv, GL_STATIC_DRAW);
+                    glBindVertexArray(0);
+                    view->nroad_verts = (int)rc;
+                }
+                free(rv);
+            }
+        }
+    }
+
     if (world && world->nmodels > 0 && world->ninstances > 0) {
         int i;
         view->models = calloc((size_t)world->nmodels, sizeof *view->models);
@@ -1436,6 +1509,14 @@ static void draw_terrain_scene(GlView *view, float cx, float cy, float cz,
         draw_batches(view, view->batches, view->nbatches, which, wire, NULL, 0, ZERO, IDENT);
     }
     glDisable(GL_POLYGON_OFFSET_FILL);
+    if (view->road_vao && view->nroad_verts > 0 && !wire) {
+        glUniform1i(view->u_use_tex, 0);
+        glBindVertexArray(view->road_vao);
+        glEnable(GL_POLYGON_OFFSET_FILL);
+        glPolygonOffset(-2.0f, -4.0f);
+        glDrawArrays(GL_TRIANGLES, 0, view->nroad_verts);
+        glDisable(GL_POLYGON_OFFSET_FILL);
+    }
     for (i = 0; i < view->ninstances; i++) {
         const GlInstance *inst = &view->instances[i];
         const GlModel *gm;

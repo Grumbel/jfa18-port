@@ -162,7 +162,7 @@ All five files are **headerless** grids of **`86 × 86` `u16` blocks**
 | `NCAPE.C2U` | `17 × 17` | `86 × 86` | 4,274,888 | RGB565 moving-map color (1 px = 2 cells) |
 | `NCAPE.C4U` | `9 × 9` | `86 × 86` | 1,198,152 | RGB565 moving-map color (1 px = 4 cells) |
 | `NCAPE.H4U` | `9 × 9` | `86 × 86` | 1,198,152 | Low 11 bits elevation (`0..2047`), top 2 bits flags (`0xc000`) |
-| `NCAPE.RDU` | `34 × 34` | `86 × 86` | 17,099,552 | Road/highway network bitmask (1 px = 1 cell) |
+| `NCAPE.RDU` | `34 × 34` | `86 × 86` | 17,099,552 | 4×4 sub-cell 1-bit road mask (LSB row-major: bit `sr*4 + sc` = sub-cell `(sr, sc)`, 125 m resolution; verified 88.3% H / 87.5% V continuity and 93.8% on-land vs 3.1% transposed) |
 
 In `C4U` (`2880/4 = 720`), block column 8 has 40 valid pixels and 46 zero
 padding pixels. In `C2U` (`2880/2 = 1440`), block column 16 has 80 valid

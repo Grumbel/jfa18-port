@@ -159,6 +159,7 @@ void terrain_free(TerrainPatch *t) {
     free(t->shade);
     free(t->outer_h);
     free(t->outer_rgb);
+    free(t->roads);
     image_free(&t->atlas);
     memset(t, 0, sizeof *t);
 }
@@ -390,6 +391,54 @@ int terrain_load_patch(const char *smp_path, int cx, int cy, int size,
                 out->outer_rgb = NULL;
             }
             fclose(sf);
+        }
+    }
+
+    /* Load matching .rdu road network (34x34 blocks of 86x86 u16, 85x85 payload). */
+    {
+        char rdu_want[264], rdu_path[1280];
+        snprintf(rdu_want, sizeof rdu_want, "%s.rdu", stem);
+        if (find_ci(dir, rdu_want, rdu_path, sizeof rdu_path) == 0) {
+            FILE *rf = fopen(rdu_path, "rb");
+            if (rf) {
+                uint16_t *rmap = calloc((size_t)size * (size_t)size, sizeof *rmap);
+                int r_idx, c_idx, has_any = 0;
+                if (rmap) {
+                    for (r_idx = 0; r_idx < size; r_idx++) {
+                        int gr = oy + r_idx;
+                        int br = gr / 85, lr = gr % 85;
+                        if (gr < 0 || gr >= (int)gh || br >= 34) continue;
+                        for (c_idx = 0; c_idx < size; ) {
+                            int gc = ox + c_idx;
+                            int bc = gc / 85, lc = gc % 85;
+                            int run = 85 - lc;
+                            long roff;
+                            if (gc < 0 || gc >= (int)gw || bc >= 34) { c_idx++; continue; }
+                            if (c_idx + run > size) run = size - c_idx;
+                            roff = (((long)br * 34L + (long)bc) * 86L * 86L +
+                                    (long)lr * 86L + (long)lc) * 2L;
+                            if (fseek(rf, roff, SEEK_SET) == 0) {
+                                int k;
+                                uint8_t buf[170];
+                                if (fread(buf, 1, (size_t)run * 2u, rf) == (size_t)run * 2u) {
+                                    for (k = 0; k < run; k++) {
+                                        uint16_t m = ru16(buf + k * 2);
+                                        rmap[(size_t)r_idx * (size_t)size + (size_t)(c_idx + k)] = m;
+                                        if (m) has_any = 1;
+                                    }
+                                }
+                            }
+                            c_idx += run;
+                        }
+                    }
+                    if (has_any) {
+                        out->roads = rmap;
+                    } else {
+                        free(rmap);
+                    }
+                }
+                fclose(rf);
+            }
         }
     }
     return 0;
