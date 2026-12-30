@@ -55,7 +55,7 @@ typedef struct {
     float wp_brg_deg;
 } HudData;
 
-/* Loads a Cockpits/*.FNT BBF2 1-bpp bitmap font for the HUD overlay. */
+/* Loads a Cockpits .FNT BBF2 1-bpp bitmap font for the HUD overlay. */
 int gl_load_hud_font(GlView *view, const char *fnt_path);
 /* Draws a phosphor-green F/A-18E HUD overlay on top of the current FBO. */
 void gl_draw_hud(GlView *view, const HudData *hud);

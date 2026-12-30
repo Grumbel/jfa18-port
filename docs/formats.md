@@ -126,7 +126,7 @@ Each 8-byte cell:
 
 | Offset | Type | Meaning |
 | --- | --- | --- |
-| `+0x00` | `u8` | Surface/orientation flags (low bits `0..2`, high nibble e.g. `0x20` water, `0x50` land, `0xa0` coast/slope) |
+| `+0x00` | `u8` | Surface/orientation flags: low 3 bits encode the tile UV transform (`bit 0` = flip U, `bit 1` = flip V, `bit 2` = swap U/V, applied flip-then-swap; cuts coastline edge seam error from `17.21` to `9.68` across 26,833 edges); high nibble encodes surface class (e.g. `0x20` water, `0x50` land, `0xa0` coast/slope) |
 | `+0x01` | `u8` | Baked directional slope shade (`0xab..0xff`; `0xe0` flat/ocean, `0xc0` shadowed slopes, `0xff` sunlit slopes) |
 | `+0x02` | `i16` | Elevation in terrain units (`0` at sea level, max ~`1069`) |
 | `+0x04` | `u16` | Tile index into `NCAPE.TIL` (`0..1023`, 904 max used in North Cape) |

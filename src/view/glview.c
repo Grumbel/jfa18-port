@@ -781,7 +781,8 @@ void gl_set_terrain(GlView *view, const TerrainPatch *t, const WorldScene *world
             float h01 = (float)t->height[(r + 1) * n + c];
             float h11 = (float)t->height[(r + 1) * n + c + 1];
             uint16_t tid = t->tile[r * n + c];
-            float u0, v0, u1, v1;
+            uint8_t fl = t->attr ? (t->attr[r * n + c] & 7u) : 0u;
+            float u00, v00, u10, v10, u11, v11, u01, v01;
             float n00x = 0, n00y = 1, n00z = 0, n10x = 0, n10y = 1, n10z = 0;
             float n01x = 0, n01y = 1, n01z = 0, n11x = 0, n11y = 1, n11z = 0;
             TdgVec p00 = {x0, h00, z0}, p10 = {x1, h10, z0};
@@ -793,10 +794,21 @@ void gl_set_terrain(GlView *view, const TerrainPatch *t, const WorldScene *world
             {
                 float tx = (float)((tid % 32) * 32);
                 float ty = (float)((tid / 32) * 32);
-                u0 = (tx + 0.5f) * inv_w;
-                v0 = (ty + 0.5f) * inv_h;
-                u1 = (tx + 31.5f) * inv_w;
-                v1 = (ty + 31.5f) * inv_h;
+                float su[4] = {0, 1, 1, 0};
+                float sv[4] = {0, 0, 1, 1};
+                int k;
+                /* Apply NCAPE.SMP cell +0x00 low 3 bits: flip_u, flip_v, swap(u,v). */
+                for (k = 0; k < 4; k++) {
+                    float a = (fl & 1u) ? (1.f - su[k]) : su[k];
+                    float b = (fl & 2u) ? (1.f - sv[k]) : sv[k];
+                    if (fl & 4u) { float tmp = a; a = b; b = tmp; }
+                    su[k] = (tx + 0.5f + a * 31.f) * inv_w;
+                    sv[k] = (ty + 0.5f + b * 31.f) * inv_h;
+                }
+                u00 = su[0]; v00 = sv[0];
+                u10 = su[1]; v10 = sv[1];
+                u11 = su[2]; v11 = sv[2];
+                u01 = su[3]; v01 = sv[3];
             }
             /* Finite-difference normals matching 0x5d02b4 (h_l - h_r, cell, h_u - h_d). */
             for (rr = 0; rr < 2; rr++) {
@@ -820,16 +832,20 @@ void gl_set_terrain(GlView *view, const TerrainPatch *t, const WorldScene *world
                 float s10 = t->shade ? (float)t->shade[r * n + c + 1] * (1.f / 224.f) : 1.f;
                 float s01 = t->shade ? (float)t->shade[(r + 1) * n + c] * (1.f / 224.f) : 1.f;
                 float s11 = t->shade ? (float)t->shade[(r + 1) * n + c + 1] * (1.f / 224.f) : 1.f;
-                if (s00 < 0.72f) s00 = 0.72f; if (s00 > 1.15f) s00 = 1.15f;
-                if (s10 < 0.72f) s10 = 0.72f; if (s10 > 1.15f) s10 = 1.15f;
-                if (s01 < 0.72f) s01 = 0.72f; if (s01 > 1.15f) s01 = 1.15f;
-                if (s11 < 0.72f) s11 = 0.72f; if (s11 > 1.15f) s11 = 1.15f;
-                push_vert(&verts[cursor++], &p00, u0, v0, n00x, n00y, n00z, s00, s00, s00);
-                push_vert(&verts[cursor++], &p10, u1, v0, n10x, n10y, n10z, s10, s10, s10);
-                push_vert(&verts[cursor++], &p11, u1, v1, n11x, n11y, n11z, s11, s11, s11);
-                push_vert(&verts[cursor++], &p00, u0, v0, n00x, n00y, n00z, s00, s00, s00);
-                push_vert(&verts[cursor++], &p11, u1, v1, n11x, n11y, n11z, s11, s11, s11);
-                push_vert(&verts[cursor++], &p01, u0, v1, n01x, n01y, n01z, s01, s01, s01);
+                if (s00 < 0.72f) s00 = 0.72f;
+                if (s00 > 1.15f) s00 = 1.15f;
+                if (s10 < 0.72f) s10 = 0.72f;
+                if (s10 > 1.15f) s10 = 1.15f;
+                if (s01 < 0.72f) s01 = 0.72f;
+                if (s01 > 1.15f) s01 = 1.15f;
+                if (s11 < 0.72f) s11 = 0.72f;
+                if (s11 > 1.15f) s11 = 1.15f;
+                push_vert(&verts[cursor++], &p00, u00, v00, n00x, n00y, n00z, s00, s00, s00);
+                push_vert(&verts[cursor++], &p10, u10, v10, n10x, n10y, n10z, s10, s10, s10);
+                push_vert(&verts[cursor++], &p11, u11, v11, n11x, n11y, n11z, s11, s11, s11);
+                push_vert(&verts[cursor++], &p00, u00, v00, n00x, n00y, n00z, s00, s00, s00);
+                push_vert(&verts[cursor++], &p11, u11, v11, n11x, n11y, n11z, s11, s11, s11);
+                push_vert(&verts[cursor++], &p01, u01, v01, n01x, n01y, n01z, s01, s01, s01);
             }
         }
     }
