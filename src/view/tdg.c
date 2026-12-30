@@ -889,7 +889,16 @@ static int walk(Parse *p, uint32_t start, int depth) {
             if (val && follow(p, resolve(p, payload, val), depth)) {
                 return -1;
             }
-        } else if (typ == 0x20000 || typ == 0x30000 ||
+        } else if (typ == 0x20000) {
+            /* 0x20000 is a binary state switch: +4 u16 slot, +6 u16 invert (0x8000).
+               Default to rest/flight state (all slots = 0), skipping inverted
+               alternate branches (open gear doors, folded wings, missile flames). */
+            uint16_t val = ru16(p->b + payload);
+            uint16_t sfl = ru16(p->b + payload + 6);
+            if (!(sfl & 0x8000u) && val && follow(p, resolve(p, payload, val), depth)) {
+                return -1;
+            }
+        } else if (typ == 0x30000 ||
                    typ == 0x80000 || typ == 0x60000 ||
                    typ == 0xd0000 || typ == 0xf0000) {
             uint16_t val = ru16(p->b + payload);
