@@ -37,6 +37,23 @@ void gl_draw(GlView *view, float yaw, float pitch, float zoom, int which, int wi
 void gl_draw_free(GlView *view, float cam_x, float cam_y, float cam_z,
                   float yaw, float pitch, int which, int wire);
 
+typedef struct {
+    char label[64];
+    char loadout[32];
+    float alt_ft;
+    float speed_kts;
+    float hdg_deg;
+    float pitch_deg;
+    float roll_deg;
+    float sim_time;
+    int is_air;
+} HudData;
+
+/* Loads a Cockpits/*.FNT BBF2 1-bpp bitmap font for the HUD overlay. */
+int gl_load_hud_font(GlView *view, const char *fnt_path);
+/* Draws a phosphor-green F/A-18E HUD overlay on top of the current FBO. */
+void gl_draw_hud(GlView *view, const HudData *hud);
+
 /* Top row first, tightly packed RGB. The buffer is width * height * 3. */
 int gl_read_rgb(const GlView *view, uint8_t *rgb);
 void gl_present(const GlView *view, int window_w, int window_h);

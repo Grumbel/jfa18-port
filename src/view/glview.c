@@ -73,6 +73,13 @@ struct GlView {
     int is_picture;
     int is_terrain;
     float cx, cy, cz, extent, terrain_span;
+    uint8_t hud_w[256];
+    uint8_t hud_h[256];
+    uint32_t hud_off[256];
+    uint32_t hud_line_h;
+    uint32_t hud_bsize;
+    uint8_t *hud_bits;
+    int has_hud_font;
 };
 
 static void set_err(char *err, size_t n, const char *msg) {
@@ -111,6 +118,11 @@ static const char *VERT_SRC =
     "    }\n"
     "    if (u_mode == 3) {\n"
     "        gl_Position = vec4(a_pos.xy, 0.9999, 1.0);\n"
+    "        v_n = vec3(0.0, 1.0, 0.0);\n"
+    "        return;\n"
+    "    }\n"
+    "    if (u_mode == 4) {\n"
+    "        gl_Position = vec4(a_pos.xy, 0.0, 1.0);\n"
     "        v_n = vec3(0.0, 1.0, 0.0);\n"
     "        return;\n"
     "    }\n"
@@ -164,6 +176,10 @@ static const char *FRAG_SRC =
     "        vec3 zenith  = vec3(0.32, 0.46, 0.82);\n"
     "        vec3 col = mix(horizon, zenith, pow(t, 0.6));\n"
     "        frag = vec4(col, 1.0);\n"
+    "        return;\n"
+    "    }\n"
+    "    if (u_mode == 4) {\n"
+    "        frag = vec4(v_color, u_alpha);\n"
     "        return;\n"
     "    }\n"
     "    vec4 tex = texture(u_tex, v_uv);\n"
@@ -426,6 +442,7 @@ void gl_destroy(GlView *view) {
     if (view->vbo) glDeleteBuffers(1, &view->vbo);
     if (view->vao) glDeleteVertexArrays(1, &view->vao);
     if (view->program) glDeleteProgram(view->program);
+    free(view->hud_bits);
     free(view);
 }
 
@@ -1344,6 +1361,278 @@ void gl_draw(GlView *view, float yaw, float pitch, float zoom, int which, int wi
     }
     glBindVertexArray(0);
     glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
+}
+
+int gl_load_hud_font(GlView *view, const char *fnt_path) {
+    FILE *f;
+    long len;
+    uint8_t *buf;
+    uint32_t bsize, i;
+    if (!view || !fnt_path) return -1;
+    f = fopen(fnt_path, "rb");
+    if (!f) return -1;
+    if (fseek(f, 0, SEEK_END) || (len = ftell(f)) < 0x868 || fseek(f, 0, SEEK_SET)) {
+        fclose(f);
+        return -1;
+    }
+    buf = malloc((size_t)len);
+    if (!buf || fread(buf, 1, (size_t)len, f) != (size_t)len) {
+        free(buf);
+        fclose(f);
+        return -1;
+    }
+    fclose(f);
+    if (memcmp(buf, "BBF2", 4) != 0) {
+        free(buf);
+        return -1;
+    }
+    memcpy(&bsize, buf + 0x60, 4);
+    if (bsize == 0 || 0x868u + (size_t)bsize > (size_t)len) {
+        free(buf);
+        return -1;
+    }
+    free(view->hud_bits);
+    view->hud_bits = malloc(bsize);
+    if (!view->hud_bits) {
+        free(buf);
+        return -1;
+    }
+    memcpy(view->hud_bits, buf + 0x868, bsize);
+    memcpy(view->hud_w, buf + 0x064, 256);
+    memcpy(view->hud_h, buf + 0x164, 256);
+    for (i = 0; i < 256; i++) {
+        memcpy(&view->hud_off[i], buf + 0x464 + i * 4u, 4);
+    }
+    memcpy(&view->hud_line_h, buf + 0x50, 4);
+    if (view->hud_line_h < 1 || view->hud_line_h > 32) view->hud_line_h = 7;
+    view->hud_bsize = bsize;
+    view->has_hud_font = 1;
+    free(buf);
+    return 0;
+}
+
+typedef struct {
+    Vert *v;
+    int n, cap;
+    float w, h;
+} HudBuf;
+
+static void hud_reserve(HudBuf *hb, int add) {
+    if (hb->n + add <= hb->cap) return;
+    int next = hb->cap ? hb->cap * 2 : 512;
+    while (next < hb->n + add) next *= 2;
+    Vert *g = realloc(hb->v, (size_t)next * sizeof *g);
+    if (g) { hb->v = g; hb->cap = next; }
+}
+
+static void hud_rect(HudBuf *hb, float x0, float y0, float x1, float y1,
+                     float r, float g, float b) {
+    float nx0 = x0 * 2.f / hb->w - 1.f;
+    float nx1 = x1 * 2.f / hb->w - 1.f;
+    float ny0 = 1.f - y0 * 2.f / hb->h;
+    float ny1 = 1.f - y1 * 2.f / hb->h;
+    TdgVec a = {nx0, ny0, 0}, c = {nx1, ny0, 0}, d = {nx1, ny1, 0}, e = {nx0, ny1, 0};
+    hud_reserve(hb, 6);
+    if (hb->n + 6 > hb->cap) return;
+    push_vert(&hb->v[hb->n++], &a, 0, 0, 0, 1, 0, r, g, b);
+    push_vert(&hb->v[hb->n++], &c, 0, 0, 0, 1, 0, r, g, b);
+    push_vert(&hb->v[hb->n++], &d, 0, 0, 0, 1, 0, r, g, b);
+    push_vert(&hb->v[hb->n++], &a, 0, 0, 0, 1, 0, r, g, b);
+    push_vert(&hb->v[hb->n++], &d, 0, 0, 0, 1, 0, r, g, b);
+    push_vert(&hb->v[hb->n++], &e, 0, 0, 0, 1, 0, r, g, b);
+}
+
+static void hud_seg(HudBuf *hb, float x0, float y0, float x1, float y1,
+                    float thick, float r, float g, float b) {
+    float dx = x1 - x0, dy = y1 - y0;
+    float len = hypotf(dx, dy);
+    if (len < 0.5f) return;
+    float px = -dy / len * (thick * 0.5f);
+    float py = dx / len * (thick * 0.5f);
+    TdgVec a = {(x0 + px) * 2.f / hb->w - 1.f, 1.f - (y0 + py) * 2.f / hb->h, 0};
+    TdgVec c = {(x1 + px) * 2.f / hb->w - 1.f, 1.f - (y1 + py) * 2.f / hb->h, 0};
+    TdgVec d = {(x1 - px) * 2.f / hb->w - 1.f, 1.f - (y1 - py) * 2.f / hb->h, 0};
+    TdgVec e = {(x0 - px) * 2.f / hb->w - 1.f, 1.f - (y0 - py) * 2.f / hb->h, 0};
+    hud_reserve(hb, 6);
+    if (hb->n + 6 > hb->cap) return;
+    push_vert(&hb->v[hb->n++], &a, 0, 0, 0, 1, 0, r, g, b);
+    push_vert(&hb->v[hb->n++], &c, 0, 0, 0, 1, 0, r, g, b);
+    push_vert(&hb->v[hb->n++], &d, 0, 0, 0, 1, 0, r, g, b);
+    push_vert(&hb->v[hb->n++], &a, 0, 0, 0, 1, 0, r, g, b);
+    push_vert(&hb->v[hb->n++], &d, 0, 0, 0, 1, 0, r, g, b);
+    push_vert(&hb->v[hb->n++], &e, 0, 0, 0, 1, 0, r, g, b);
+}
+
+static void hud_box(HudBuf *hb, float x0, float y0, float x1, float y1,
+                    float t, float r, float g, float b) {
+    hud_rect(hb, x0, y0, x1, y0 + t, r, g, b);
+    hud_rect(hb, x0, y1 - t, x1, y1, r, g, b);
+    hud_rect(hb, x0, y0, x0 + t, y1, r, g, b);
+    hud_rect(hb, x1 - t, y0, x1, y1, r, g, b);
+}
+
+static float hud_text_w(const GlView *view, const char *s, float scale) {
+    float x = 0.f;
+    for (; *s; s++) {
+        uint8_t ch = (uint8_t)*s;
+        int gw = view->hud_w[ch];
+        if (ch == ' ') gw = 3;
+        x += (float)(gw + 1) * scale;
+    }
+    return x;
+}
+
+static void hud_text(const GlView *view, HudBuf *hb, float x, float y,
+                     const char *s, float scale, float r, float g, float b) {
+    if (!view->has_hud_font || !view->hud_bits) return;
+    for (; *s; s++) {
+        uint8_t ch = (uint8_t)*s;
+        int gw = view->hud_w[ch];
+        int gh = view->hud_h[ch];
+        uint32_t go = view->hud_off[ch];
+        if (ch == ' ' || gw == 0 || gh == 0) {
+            x += (float)((ch == ' ' ? 3 : gw) + 1) * scale;
+            continue;
+        }
+        {
+            int rb = (gw + 7) >> 3;
+            int py, px;
+            for (py = 0; py < gh; py++) {
+                uint32_t ro = go + (uint32_t)(py * rb);
+                if (ro + (uint32_t)rb > view->hud_bsize) break;
+                for (px = 0; px < gw; px++) {
+                    if (view->hud_bits[ro + (uint32_t)(px >> 3)] & (0x80u >> (px & 7))) {
+                        hud_rect(hb, x + (float)px * scale, y + (float)py * scale,
+                                 x + (float)(px + 1) * scale, y + (float)(py + 1) * scale,
+                                 r, g, b);
+                    }
+                }
+            }
+        }
+        x += (float)(gw + 1) * scale;
+    }
+}
+
+void gl_draw_hud(GlView *view, const HudData *hud) {
+    HudBuf hb;
+    const float hr = 0.14f, hg = 1.0f, hb_c = 0.30f;
+    float w, h, cx, cy, sc = 2.f;
+    char buf[96];
+    GLuint vao, vbo;
+    if (!view || !hud || !view->fbo || !view->program) return;
+    w = (float)view->width;
+    h = (float)view->height;
+    cx = w * 0.5f;
+    cy = h * 0.5f;
+    memset(&hb, 0, sizeof hb);
+    hb.w = w; hb.h = h;
+
+    /* Heading tape at top */
+    {
+        float ty = 34.f, half_w = 135.f;
+        float hdg = fmodf(hud->hdg_deg + 3600.f, 360.f);
+        int base = ((int)floorf(hdg) / 5) * 5;
+        int d;
+        hud_seg(&hb, cx - half_w, ty + 14.f, cx + half_w, ty + 14.f, 1.5f, hr, hg, hb_c);
+        for (d = base - 25; d <= base + 25; d += 5) {
+            float diff = (float)d - hdg;
+            float tx = cx + diff * 5.2f;
+            int maj = ((d % 10) == 0);
+            if (tx < cx - half_w || tx > cx + half_w) continue;
+            hud_seg(&hb, tx, ty + 14.f, tx, ty + (maj ? 4.f : 9.f), 1.5f, hr, hg, hb_c);
+            if (maj) {
+                int lbl = ((d % 360) + 360) % 360;
+                snprintf(buf, sizeof buf, "%03d", lbl);
+                hud_text(view, &hb, tx - hud_text_w(view, buf, 1.5f) * 0.5f, ty - 11.f,
+                         buf, 1.5f, hr, hg, hb_c);
+            }
+        }
+        hud_seg(&hb, cx, ty + 16.f, cx - 5.f, ty + 23.f, 1.5f, hr, hg, hb_c);
+        hud_seg(&hb, cx, ty + 16.f, cx + 5.f, ty + 23.f, 1.5f, hr, hg, hb_c);
+        snprintf(buf, sizeof buf, "%03d", (int)(hdg + 0.5f) % 360);
+        hud_box(&hb, cx - 22.f, ty + 25.f, cx + 22.f, ty + 46.f, 1.5f, hr, hg, hb_c);
+        hud_text(view, &hb, cx - hud_text_w(view, buf, sc) * 0.5f, ty + 29.f,
+                 buf, sc, hr, hg, hb_c);
+    }
+
+    /* Airspeed (left) and Altitude (right) boxes */
+    {
+        float lx = w * 0.16f, rx = w * 0.84f, by = cy - 12.f;
+        snprintf(buf, sizeof buf, "%d", (int)(hud->speed_kts + 0.5f));
+        hud_box(&hb, lx - 36.f, by - 4.f, lx + 28.f, by + 22.f, 1.5f, hr, hg, hb_c);
+        hud_text(view, &hb, lx + 22.f - hud_text_w(view, buf, sc), by + 2.f, buf, sc, hr, hg, hb_c);
+        hud_text(view, &hb, lx - 34.f, by + 26.f, "KTS", 1.5f, hr, hg, hb_c);
+
+        snprintf(buf, sizeof buf, "%d", (int)(hud->alt_ft + 0.5f));
+        hud_box(&hb, rx - 32.f, by - 4.f, rx + 50.f, by + 22.f, 1.5f, hr, hg, hb_c);
+        hud_text(view, &hb, rx + 44.f - hud_text_w(view, buf, sc), by + 2.f, buf, sc, hr, hg, hb_c);
+        hud_text(view, &hb, rx - 30.f, by + 26.f, "FT", 1.5f, hr, hg, hb_c);
+    }
+
+    /* Center waterline reticle & pitch ladder for aircraft */
+    if (hud->is_air) {
+        float cr = cosf(hud->roll_deg * 0.0174532925f);
+        float sr = sinf(hud->roll_deg * 0.0174532925f);
+        int deg;
+        hud_seg(&hb, cx - 22.f, cy, cx - 7.f, cy, 1.5f, hr, hg, hb_c);
+        hud_seg(&hb, cx + 7.f, cy, cx + 22.f, cy, 1.5f, hr, hg, hb_c);
+        hud_box(&hb, cx - 5.f, cy - 5.f, cx + 5.f, cy + 5.f, 1.5f, hr, hg, hb_c);
+        for (deg = -20; deg <= 20; deg += 5) {
+            float dy = (hud->pitch_deg - (float)deg) * 5.f;
+            float inner = (deg == 0) ? 30.f : 26.f;
+            float outer = (deg == 0) ? 105.f : 62.f;
+            float tick = (deg == 0) ? 0.f : (deg > 0 ? 7.f : -7.f);
+            if (fabsf(dy) > 105.f) continue;
+            float xl0 = -outer, xl1 = -inner, xr0 = inner, xr1 = outer;
+            hud_seg(&hb, cx + xl0 * cr - dy * sr, cy + xl0 * sr + dy * cr,
+                    cx + xl1 * cr - dy * sr, cy + xl1 * sr + dy * cr, 1.2f, hr, hg, hb_c);
+            hud_seg(&hb, cx + xr0 * cr - dy * sr, cy + xr0 * sr + dy * cr,
+                    cx + xr1 * cr - dy * sr, cy + xr1 * sr + dy * cr, 1.2f, hr, hg, hb_c);
+            if (deg != 0) {
+                hud_seg(&hb, cx + xl1 * cr - dy * sr, cy + xl1 * sr + dy * cr,
+                        cx + xl1 * cr - (dy + tick) * sr, cy + xl1 * sr + (dy + tick) * cr, 1.2f, hr, hg, hb_c);
+                hud_seg(&hb, cx + xr0 * cr - dy * sr, cy + xr0 * sr + dy * cr,
+                        cx + xr0 * cr - (dy + tick) * sr, cy + xr0 * sr + (dy + tick) * cr, 1.2f, hr, hg, hb_c);
+            }
+        }
+    }
+
+    /* Bottom telemetry strip */
+    {
+        int tsec = (int)(hud->sim_time + 0.5f);
+        int mm = tsec / 60, ss = tsec % 60;
+        snprintf(buf, sizeof buf, "T+%02d:%02d  %s", mm, ss, hud->label);
+        hud_text(view, &hb, 18.f, h - 26.f, buf, 1.8f, hr, hg, hb_c);
+        if (hud->loadout[0]) {
+            hud_text(view, &hb, w - 18.f - hud_text_w(view, hud->loadout, 1.5f), h - 24.f,
+                     hud->loadout, 1.5f, hr, hg, hb_c);
+        }
+    }
+
+    if (hb.n > 0) {
+        glBindFramebuffer(GL_FRAMEBUFFER, view->fbo);
+        glViewport(0, 0, view->width, view->height);
+        glUseProgram(view->program);
+        glUniform1i(view->u_mode, 4);
+        glUniform1f(view->u_alpha, 0.90f);
+        glDisable(GL_DEPTH_TEST);
+        glEnable(GL_BLEND);
+        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+        glGenVertexArrays(1, &vao);
+        glGenBuffers(1, &vbo);
+        glBindVertexArray(vao);
+        glBindBuffer(GL_ARRAY_BUFFER, vbo);
+        setup_vao_attribs();
+        glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)((size_t)hb.n * sizeof *hb.v),
+                     hb.v, GL_STREAM_DRAW);
+        glDrawArrays(GL_TRIANGLES, 0, hb.n);
+        glBindVertexArray(0);
+        glDeleteBuffers(1, &vbo);
+        glDeleteVertexArrays(1, &vao);
+        glDisable(GL_BLEND);
+        glUniform1f(view->u_alpha, 1.f);
+    }
+    free(hb.v);
 }
 
 int gl_read_rgb(const GlView *view, uint8_t *rgb) {

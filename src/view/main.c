@@ -313,6 +313,7 @@ static void usage(void) {
             "  --focus N       Mission entity index to focus (Tab/[ / ] cycles)\n"
             "  --time SEC      Advance mission playback to SEC seconds\n"
             "  --chase         Lock camera behind focused flight/ship heading\n"
+            "  --hud           Draw F/A-18E HUD overlay (H toggles; auto in --chase)\n"
             "  --loadout FILE  Attach .LOT weapon stores to standalone aircraft .3dg\n"
             "  --state S=V     Set .3dg anim_state slot S (0..255) to V (0..255)\n"
             "  --wire          Draw edges\n"
@@ -471,6 +472,37 @@ static int view_load(View *v, const char *path, int rx, int ry, int has_region, 
     }
     free(bytes);
     return 0;
+}
+
+static void fill_hud_data(const View *view, int focus_idx, float sim_time, HudData *hud) {
+    const WorldFocus *wf;
+    int i;
+    memset(hud, 0, sizeof *hud);
+    hud->sim_time = sim_time;
+    if (!view || view->world.nfocuses <= 0) return;
+    wf = &view->world.focuses[focus_idx % view->world.nfocuses];
+    snprintf(hud->label, sizeof hud->label, "%s", wf->label);
+    hud->alt_ft = wf->y / 0.17411f;
+    hud->hdg_deg = -wf->yaw * (180.f / 3.14159265f);
+    while (hud->hdg_deg < 0.f) hud->hdg_deg += 360.f;
+    while (hud->hdg_deg >= 360.f) hud->hdg_deg -= 360.f;
+    for (i = 0; i < view->world.ninstances; i++) {
+        const WorldInstance *wi = &view->world.instances[i];
+        if (wi->focus_idx != focus_idx) continue;
+        hud->pitch_deg = wi->rot[0] * (180.f / 3.14159265f);
+        hud->roll_deg = wi->rot[1] * (180.f / 3.14159265f);
+        if (wi->anim_kind == 1 && wi->anim_idx >= 0 && wi->anim_idx < view->mission.nflights) {
+            const MissionFlight *f = &view->mission.flights[wi->anim_idx];
+            hud->alt_ft = wi->y / 0.17411f;
+            hud->speed_kts = (float)f->speed_kts;
+            hud->is_air = 1;
+            snprintf(hud->loadout, sizeof hud->loadout, "%s", f->loadout_name);
+        } else if (wi->anim_kind == 2 && wi->anim_idx >= 0 && wi->anim_idx < view->mission.nunits) {
+            hud->alt_ft = wi->y / 0.17411f;
+            hud->speed_kts = (view->mission.units[wi->anim_idx].kind == 2) ? 20.f : 15.f;
+        }
+        break;
+    }
 }
 
 static void upload_view(GlView *gl, const View *view);
@@ -650,7 +682,7 @@ int main(int argc, char **argv) {
     int wire = 0, which = 3, check = 0;
     int region_x = 720, region_y = 2480, has_region = 0, patch = 128, focus_idx = 0;
     float sim_time = 0.f, sim_scale = 8.f;
-    int playing = 0, chase = 0;
+    int playing = 0, chase = 0, show_hud = 0;
     int i;
     for (i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "-h") || !strcmp(argv[i], "--help")) {
@@ -688,6 +720,9 @@ int main(int argc, char **argv) {
             sim_time = (float)atof(argv[++i]);
         } else if (!strcmp(argv[i], "--chase")) {
             chase = 1;
+            show_hud = 1;
+        } else if (!strcmp(argv[i], "--hud")) {
+            show_hud = 1;
         } else if (!strcmp(argv[i], "--loadout") && i + 1 < argc) {
             loadout = argv[++i];
         } else if (!strcmp(argv[i], "--state") && i + 1 < argc) {
@@ -834,6 +869,11 @@ int main(int argc, char **argv) {
         if (sim_time > 0.f && view.mission.nflights > 0) {
             world_update_mission(&view.world, &view.mission, &view.terrain, sim_time);
         }
+        if (view.mission.game_root[0]) {
+            char fnt_path[1280];
+            snprintf(fnt_path, sizeof fnt_path, "%s/Cockpits/NHUDLG.FNT", view.mission.game_root);
+            gl_load_hud_font(gl, fnt_path);
+        }
         upload_view(gl, &view);
         if (loadout && !view.is_picture && !view.is_terrain && view.mesh.nsockets > 0) {
             attach_loadout(gl, files[index], &view.mesh, loadout);
@@ -853,6 +893,11 @@ int main(int argc, char **argv) {
             }
         }
         gl_draw(gl, yaw, pitch, zoom, which, wire);
+        if (show_hud && view.world.nfocuses > 0) {
+            HudData hud;
+            fill_hud_data(&view, focus_idx, sim_time, &hud);
+            gl_draw_hud(gl, &hud);
+        }
         if (shot) {
             uint8_t *rgb = malloc((size_t)px * (size_t)py * 3);
             if (!rgb || gl_read_rgb(gl, rgb) || write_ppm(shot, rgb, px, py)) {
@@ -983,6 +1028,9 @@ int main(int argc, char **argv) {
                                             &region_x, &region_y, &has_region, patch);
                             }
                             redraw = 1;
+                        } else if (key == SDLK_H && view.world.nfocuses > 0) {
+                            show_hud = !show_hud;
+                            redraw = 1;
                         } else if (key == SDLK_W && !free_fly) {
                             wire = !wire;
                             redraw = 1;
@@ -1072,6 +1120,11 @@ int main(int argc, char **argv) {
                         gl_draw_free(gl, cam_x, cam_y, cam_z, yaw, pitch, which, wire);
                     } else {
                         gl_draw(gl, yaw, pitch, zoom, which, wire);
+                    }
+                    if (show_hud && view.world.nfocuses > 0) {
+                        HudData hud;
+                        fill_hud_data(&view, focus_idx, sim_time, &hud);
+                        gl_draw_hud(gl, &hud);
                     }
                 }
                 gl_present(gl, px, py);

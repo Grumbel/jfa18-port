@@ -440,9 +440,17 @@ F-15E entries whose `.3dg` files are not shipped (e.g. `f111b.3dg`,
 
 ## UI, text, preferences, and media
 
-* **`Cockpits/*.FNT`** (4 files): `BBF2` bitmap fonts (`u32 "BBF2"`,
-  8 zero bytes, 48-byte description such as `"Quick Start - Main Menu"`,
-  followed by glyph metrics and pixel data).
+* **`Cockpits/*.FNT`** (4 files: `MESS.FNT`, `NHUDLG.FNT`, `NHUDSM.FNT`,
+  `NLCD.FNT`): `BBF2` 1-bpp bitmap fonts. Verified `0x868 + bitmap_size ==
+  file_size` on all 4 files:
+  * `0x00`: `char magic[4] = "BBF2"`, `u32 0`, `u32 0`, description string
+  * `0x44`: `u32 glyph_count (256)`, `u32 bpp (1)`, `u32 max_width`,
+    `u32 line_height`, `u32 spacing_x`, `u32 spacing_y`, `u32 0`,
+    `u32 bitmap_size`
+  * `0x064`: `u8 width[256]`, `0x164`: `u8 height[256]`, `0x264`: `u8 box_w[256]`,
+    `0x364`: `u8 box_h[256]`
+  * `0x464`: `u32 offset[256]` (relative to `0x868`), 4-byte pad
+  * `0x868`: 1-bpp MSB-first row-major packed glyph bitmaps (stride `(w + 7) / 8`)
 * **`Lng/*.LNG`** (148 files): `LNG\0` header (`u32 "LNG\0"`,
   `u32 version`, `u32 major = 1`, `u32 minor = 0`, 64-byte mission name
   e.g. `1a01ae.cmf`), followed by localized briefing/radio strings.
