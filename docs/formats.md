@@ -325,7 +325,7 @@ Known `.CMF` chunk IDs (all verified with PKWARE DCL `explode` on
     * **Aircraft waypoint table**: `u32 n_wp`, followed by `n_wp` × `76`-byte (`0x4c`) waypoints (`i32 x_ft, i32 alt_ft, i32 z_ft, i32 speed_kts, ...`; multiply feet by `0.17411` for F18 world units)
     * Debriefing summary and condition strings (`"Summary"`, `"Debrief Statement"`)
 * `0x0050`: mission summary/strings (e.g. `1a01ae.bmp`, briefing audio `.wav`, short description)
-* `0x0060`: 10,924-byte fixed block
+* `0x0060`: 10,924-byte fixed block (`u32 31` followed by 10,920 zero bytes on `Iron Hand.cmf`, `Alpha Strike.cmf`, and `1A01AE.CMF`)
 * `0x0070`: mission metadata/text (`1A01AE` + summary)
 * `0x0102`: 276,534-byte 384×240 24-bit BMP briefing map (optional)
 * `0x0118`: 132-byte mission config (matches `Resource/F18Mission.cgf`)
@@ -399,10 +399,10 @@ header: `char magic[4]`, `u32 date_mmddyy` (`71697` = 07/16/97,
 | `FWEAPDB.DAT` | `DBF\0` | 200 | 300 | 200/200 | `+4` name, `+120` (`0x78`) `.3dg` stem |
 | `FLOADDB.DAT` | `DBF\0` | 42 | 3440 | — | Weapon loadouts (standard) |
 | `FNLOADDB.DAT` | `DBF\0` | 46 | 18640 | — | `+0` id, `+4` name, `+0x24` `n_presets`, `+0x28` + `p*0x26c` (`+0` label, `+0x20` `n_stations`, `+0x2c + s*28`: `+0` station, `+20` `FWEAPDB` id, `+24` count) |
-| `NCAPELAB.DAT` | `WLF\0` | 53 | 376 | — | World labels (`Arctic Sea`, ...) |
-| `WLDLAB.DAT` | `WLF\0` | 1 | 376 | — | World label (`Mike International`) |
-| `FENCE.DAT` | `FNC\0` | 4 | 804 | — | Airspace/no-fly fence polygons |
-| `FENCE2.DAT` | `FNC\0` | 5 | 804 | — | Airspace/no-fly fence polygons |
+| `NCAPELAB.DAT` | `WLF\0` | 53 | 376 | — | `+0` label[280], `+0x118` `i32 x_ft`, `+0x11c` `i32 y_ft (-1)`, `+0x120` `i32 z_ft`, `+0x124..+0x13c` display metrics |
+| `WLDLAB.DAT` | `WLF\0` | 1 | 376 | — | Same `WLF\0` layout (`Mike International`) |
+| `FENCE.DAT` | `FNC\0` | 4 | 804 | — | `+0` `u32 n_pts (<=100)`, `+4` `100 x (i32 x_ft, i32 z_ft)` |
+| `FENCE2.DAT` | `FNC\0` | 5 | 804 | — | Same `FNC\0` layout (`n_pts` = 32, 0, 0, 13, 21) |
 
 Missing entries in `FAIRDB.DAT` (28) and `FVEHIDB.DAT` (13) are leftover
 F-15E entries whose `.3dg` files are not shipped (e.g. `f111b.3dg`,
@@ -452,8 +452,9 @@ F-15E entries whose `.3dg` files are not shipped (e.g. `f111b.3dg`,
   * `0x464`: `u32 offset[256]` (relative to `0x868`), 4-byte pad
   * `0x868`: 1-bpp MSB-first row-major packed glyph bitmaps (stride `(w + 7) / 8`)
 * **`Lng/*.LNG`** (148 files): `LNG\0` header (`u32 "LNG\0"`,
-  `u32 version`, `u32 major = 1`, `u32 minor = 0`, 64-byte mission name
-  e.g. `1a01ae.cmf`), followed by localized briefing/radio strings.
+  `u32 version`, `u32 major = 1`, `u32 minor = 0`, 256-byte mission name
+  at `+0x10` e.g. `1a01ae.cmf`), `u32 n_entries` at `+0x114` (`45` in
+  `1A01AE.lng`), followed by localized briefing/radio string records.
 * **`Lng/*.MTF`** (24 files): movie text/subtitle files.
 * **`Data/*.IFR`**, **`Resource/*.IFR`** (2 files): `ifpr` DirectInput /
   Immersion Force Feedback effect presets (GUID-keyed periodic/buffet
