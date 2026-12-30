@@ -734,12 +734,69 @@ static void attach_loadout(GlView *gl, const char *mesh_path,
     free(lot);
 }
 
+static void apply_sky_pcx(GlView *gl, const View *view) {
+    static const int COLS[6] = {190, 260, 326, 396, 464, 536};
+    char path[1280], err[128];
+    const char *fn = "SKYPAL.PCX";
+    Image img;
+    float hr[3], zn[3];
+    float col_f = 5.f;
+    int c0, c1, k, x, y;
+    float f;
+    if (!view->mission.game_root[0]) return;
+    if (view->mission.has_env) {
+        const float pi = 3.14159265358979323846f;
+        float tod = (float)view->mission.time_hour + (float)view->mission.time_min / 60.f;
+        float elev = sinf((tod - 6.f) / 12.f * pi); /* -1..+1 */
+        if (view->mission.weather == 2) fn = "OVERCAST.PCX";
+        else if (view->mission.weather >= 3) fn = "STORMY.PCX";
+        /* Map solar elevation to the 6 artist-authored gradient columns. */
+        if (elev <= -0.5f) col_f = 0.6f;
+        else if (elev <= 0.0f) col_f = 1.0f + (elev + 0.5f) * 2.0f;
+        else col_f = 2.0f + elev * 3.0f;
+        if (col_f < 0.f) col_f = 0.f;
+        if (col_f > 5.f) col_f = 5.f;
+    }
+    snprintf(path, sizeof path, "%s/Ncape/%s", view->mission.game_root, fn);
+    if (image_load_file(path, &img, err, sizeof err) != 0 ||
+        !img.rgba || img.w < 600 || img.h < 540) {
+        image_free(&img);
+        return;
+    }
+    c0 = (int)col_f;
+    c1 = c0 < 5 ? c0 + 1 : 5;
+    f = col_f - (float)c0;
+    for (k = 0; k < 3; k++) {
+        float s0_t = 0.f, s1_t = 0.f, s0_b = 0.f, s1_b = 0.f;
+        int n = 0;
+        for (y = 115; y < 135; y++) {
+            for (x = -15; x < 15; x++) {
+                s0_t += img.rgba[((size_t)y * (size_t)img.w + (size_t)(COLS[c0] + x)) * 4u + (size_t)k];
+                s1_t += img.rgba[((size_t)y * (size_t)img.w + (size_t)(COLS[c1] + x)) * 4u + (size_t)k];
+                s0_b += img.rgba[((size_t)(y + 390) * (size_t)img.w + (size_t)(COLS[c0] + x)) * 4u + (size_t)k];
+                s1_b += img.rgba[((size_t)(y + 390) * (size_t)img.w + (size_t)(COLS[c1] + x)) * 4u + (size_t)k];
+                n++;
+            }
+        }
+        hr[k] = ((s0_t * (1.f - f) + s1_t * f) / (float)n) * (1.f / 255.f);
+        zn[k] = ((s0_b * (1.f - f) + s1_b * f) / (float)n) * (1.f / 255.f);
+    }
+    image_free(&img);
+    /* Blend toward the real PCX ramp while keeping SKYPAL col 0 (pure black) gently lit. */
+    if (view->mission.has_env && hr[0] + hr[1] + hr[2] < 0.12f) {
+        hr[0] = 0.09f; hr[1] = 0.11f; hr[2] = 0.20f;
+        zn[0] = 0.04f; zn[1] = 0.05f; zn[2] = 0.11f;
+    }
+    gl_set_sky_colors(gl, hr, zn);
+}
+
 static void upload_view(GlView *gl, const View *view) {
     if (view->is_picture) {
         gl_set_image(gl, &view->picture);
     } else if (view->is_terrain) {
         gl_set_atmosphere(gl, view->mission.has_env, view->mission.time_hour,
                           view->mission.time_min, view->mission.weather);
+        apply_sky_pcx(gl, view);
         gl_set_terrain(gl, &view->terrain, &view->world);
     } else {
         gl_set_mesh(gl, &view->mesh, view->textures);

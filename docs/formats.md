@@ -170,10 +170,13 @@ pixels and 6 zero padding pixels.
 
 ### Terrain palettes & sky backdrops (`Ncape/*.PCX`)
 
-8-bit PCX files storing terrain color lookup tables and sky backdrops:
-`LANDPAL.PCX` (128×128 terrain palette), `FIREPAL.PCX`, and 800×600
-weather/time-of-day sky gradient images (`SKYPAL.PCX`, `OVERCAST.PCX`,
-`STORMY.PCX`).
+8-bit PCX files storing terrain color lookup tables and sky gradient
+palette sheets: `LANDPAL.PCX` (128×128 terrain palette), `FIREPAL.PCX`,
+and 800×600 weather sky LUT sheets (`SKYPAL.PCX`, `OVERCAST.PCX`,
+`STORMY.PCX`). Each sky sheet stores 6 dithered vertical gradient
+columns (centers `x = 190, 260, 326, 396, 464, 536`, rows `y = 115..525`,
+horizon at top → zenith at bottom) spanning night/pre-dawn → sunrise/
+sunset → morning → midday.
 
 ### Virtual cockpit layouts (`Data/VITPIT*.DAT`, `Data/VFRAME*.DAT`)
 

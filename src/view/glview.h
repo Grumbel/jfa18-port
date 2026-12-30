@@ -31,6 +31,8 @@ void gl_update_instances(GlView *view, const WorldScene *world);
 void gl_set_sim_time(GlView *view, float sim_time_sec);
 /* Sets mission time-of-day (HH:MM) and weather (0 clear .. 4 storm) for sky/fog/lighting. */
 void gl_set_atmosphere(GlView *view, int has_env, int hour, int min, int weather);
+/* Overrides sky/fog horizon and zenith RGB (e.g. sampled from SKYPAL/OVERCAST/STORMY.PCX). */
+void gl_set_sky_colors(GlView *view, const float horizon[3], const float zenith[3]);
 void gl_set_focus(GlView *view, float x, float y, float z, float extent);
 void gl_set_image(GlView *view, const Image *image);
 

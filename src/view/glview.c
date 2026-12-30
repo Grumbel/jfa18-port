@@ -1233,6 +1233,18 @@ void gl_set_atmosphere(GlView *view, int has_env, int hour, int min, int weather
     glUniform2f(view->u_light_params, amb, dif);
 }
 
+void gl_set_sky_colors(GlView *view, const float horizon[3], const float zenith[3]) {
+    int k;
+    if (!view || !horizon || !zenith) return;
+    for (k = 0; k < 3; k++) {
+        view->sky_horizon[k] = horizon[k];
+        view->sky_zenith[k] = zenith[k];
+    }
+    glUseProgram(view->program);
+    glUniform3f(view->u_sky_horizon, horizon[0], horizon[1], horizon[2]);
+    glUniform3f(view->u_sky_zenith, zenith[0], zenith[1], zenith[2]);
+}
+
 void gl_set_focus(GlView *view, float x, float y, float z, float extent) {
     if (!view) return;
     view->cx = x;
