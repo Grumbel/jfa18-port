@@ -156,6 +156,8 @@ void terrain_free(TerrainPatch *t) {
     free(t->height);
     free(t->tile);
     free(t->attr);
+    free(t->outer_h);
+    free(t->outer_rgb);
     image_free(&t->atlas);
     memset(t, 0, sizeof *t);
 }
@@ -303,6 +305,77 @@ int terrain_load_patch(const char *smp_path, int cx, int cy, int size,
         terrain_free(out);
         set_err(err, err_size, "cannot load matching .til atlas next to .smp");
         return -1;
+    }
+
+    /* Sample a coarse 65x65 outer horizon ring (stride 8 cells -> ~146 km)
+       directly from NCAPE.SMP, colored by each tile's average RGB in atlas. */
+    {
+        enum { OSZ = 65, OSTRIDE = 8, NTILES = 0x420 };
+        uint8_t avg[NTILES * 3];
+        int tid, r_o, c_o;
+        int oox = cx - (OSZ / 2) * OSTRIDE;
+        int ooy = cy - (OSZ / 2) * OSTRIDE;
+        FILE *sf;
+        memset(avg, 0, sizeof avg);
+        for (tid = 0; tid < NTILES; tid++) {
+            int dr = (tid / 32) * 32;
+            int dc = (tid % 32) * 32;
+            uint32_t sr = 0, sg = 0, sb = 0;
+            int py, px;
+            for (py = 0; py < 32; py += 2) {
+                const uint8_t *row = out->atlas.rgba +
+                    ((size_t)(dr + py) * (size_t)out->atlas.w + (size_t)dc) * 4u;
+                for (px = 0; px < 32; px += 2) {
+                    sr += row[px * 4 + 0];
+                    sg += row[px * 4 + 1];
+                    sb += row[px * 4 + 2];
+                }
+            }
+            avg[tid * 3 + 0] = (uint8_t)(sr / 256u);
+            avg[tid * 3 + 1] = (uint8_t)(sg / 256u);
+            avg[tid * 3 + 2] = (uint8_t)(sb / 256u);
+        }
+        sf = fopen(smp_path, "rb");
+        if (sf) {
+            out->outer_h = calloc((size_t)OSZ * OSZ, sizeof *out->outer_h);
+            out->outer_rgb = calloc((size_t)OSZ * OSZ * 3u, 1);
+            if (out->outer_h && out->outer_rgb) {
+                out->outer_size = OSZ;
+                out->outer_stride = OSTRIDE;
+                out->outer_ox = oox;
+                out->outer_oy = ooy;
+                for (r_o = 0; r_o < OSZ; r_o++) {
+                    int gr = ooy + r_o * OSTRIDE;
+                    if (gr < 0) gr = 0;
+                    if (gr >= (int)gh) gr = (int)gh - 1;
+                    for (c_o = 0; c_o < OSZ; c_o++) {
+                        int gc = oox + c_o * OSTRIDE;
+                        long off;
+                        uint8_t cell[8];
+                        size_t idx = (size_t)r_o * OSZ + (size_t)c_o;
+                        if (gc < 0) gc = 0;
+                        if (gc >= (int)gw) gc = (int)gw - 1;
+                        off = (long)data_off +
+                              ((long)(gr / 3) * (long)bx_cnt + (long)(gc / 3)) * 72L +
+                              ((long)(gr % 3) * 3L + (long)(gc % 3)) * 8L;
+                        if (fseek(sf, off, SEEK_SET) == 0 && fread(cell, 1, 8, sf) == 8) {
+                            uint16_t t_id = ru16(cell + 4);
+                            if (t_id >= NTILES) t_id = 0;
+                            out->outer_h[idx] = (int16_t)ru16(cell + 2);
+                            out->outer_rgb[idx * 3 + 0] = avg[t_id * 3 + 0];
+                            out->outer_rgb[idx * 3 + 1] = avg[t_id * 3 + 1];
+                            out->outer_rgb[idx * 3 + 2] = avg[t_id * 3 + 2];
+                        }
+                    }
+                }
+            } else {
+                free(out->outer_h);
+                free(out->outer_rgb);
+                out->outer_h = NULL;
+                out->outer_rgb = NULL;
+            }
+            fclose(sf);
+        }
     }
     return 0;
 }

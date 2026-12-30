@@ -22,6 +22,12 @@ typedef struct {
     uint16_t *tile;  /* size * size tile indices into NCAPE.TIL */
     uint8_t *attr;   /* size * size attribute/flag bytes (+0x00) */
     Image atlas;     /* 1024 x 1056 RGBA8 (32 cols x 33 rows of 32x32 tiles) */
+    int outer_size;      /* coarse horizon grid vertices per side */
+    int outer_stride;    /* SMP cells per outer vertex */
+    int outer_ox;        /* top-left SMP cell X */
+    int outer_oy;        /* top-left SMP cell Y */
+    int16_t *outer_h;    /* outer_size * outer_size elevations */
+    uint8_t *outer_rgb;  /* outer_size * outer_size * 3 vertex colors */
 } TerrainPatch;
 
 /* Loads a size x size patch centered on (cx, cy) from smp_path, looking for

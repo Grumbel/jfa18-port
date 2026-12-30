@@ -60,6 +60,8 @@ struct GlView {
     int ninstances;
     GLuint line_vao, line_vbo;
     int nline_verts;
+    GLuint outer_vao, outer_vbo;
+    int nouter_verts;
     GLuint mesh_lvao, mesh_lvbo;
     int mesh_nlverts;
     GLuint mesh_pvao, mesh_pvbo;
@@ -230,6 +232,9 @@ static void drop_assets(GlView *view) {
     if (view->line_vbo) { glDeleteBuffers(1, &view->line_vbo); view->line_vbo = 0; }
     if (view->line_vao) { glDeleteVertexArrays(1, &view->line_vao); view->line_vao = 0; }
     view->nline_verts = 0;
+    if (view->outer_vbo) { glDeleteBuffers(1, &view->outer_vbo); view->outer_vbo = 0; }
+    if (view->outer_vao) { glDeleteVertexArrays(1, &view->outer_vao); view->outer_vao = 0; }
+    view->nouter_verts = 0;
     if (view->mesh_lvbo) { glDeleteBuffers(1, &view->mesh_lvbo); view->mesh_lvbo = 0; }
     if (view->mesh_lvao) { glDeleteVertexArrays(1, &view->mesh_lvao); view->mesh_lvao = 0; }
     view->mesh_nlverts = 0;
@@ -726,6 +731,85 @@ void gl_set_terrain(GlView *view, const TerrainPatch *t, const WorldScene *world
     glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)((size_t)cursor * sizeof *verts), verts, GL_STATIC_DRAW);
     free(verts);
 
+    /* Upload coarse outer horizon terrain ring (skipping quads fully inside patch). */
+    if (t->outer_size >= 2 && t->outer_h && t->outer_rgb) {
+        int osz = t->outer_size, ost = t->outer_stride;
+        uint32_t ototal = (uint32_t)(osz - 1) * (uint32_t)(osz - 1) * 6u;
+        Vert *ov = malloc((size_t)ototal * sizeof *ov);
+        if (ov) {
+            float pcx = (float)t->origin_x * cs + half;
+            float pcz = (float)t->origin_y * cs + half;
+            int ix0 = t->origin_x, iy0 = t->origin_y;
+            int ix1 = t->origin_x + n - 1, iy1 = t->origin_y + n - 1;
+            uint32_t oc = 0;
+            for (r = 0; r < osz - 1; r++) {
+                for (c = 0; c < osz - 1; c++) {
+                    int gc0 = t->outer_ox + c * ost;
+                    int gr0 = t->outer_oy + r * ost;
+                    int gc1 = gc0 + ost;
+                    int gr1 = gr0 + ost;
+                    float x0, x1, z0, z1, h00, h10, h01, h11;
+                    float c00[3], c10[3], c01[3], c11[3];
+                    float nx00, ny00, nz00;
+                    int k, rr, cc;
+                    float nrm[4][3];
+                    TdgVec p00, p10, p01, p11;
+                    if (gc0 >= ix0 && gc1 <= ix1 && gr0 >= iy0 && gr1 <= iy1) {
+                        continue;
+                    }
+                    x0 = (float)gc0 * cs - pcx; x1 = (float)gc1 * cs - pcx;
+                    z0 = (float)gr0 * cs - pcz; z1 = (float)gr1 * cs - pcz;
+                    h00 = (float)t->outer_h[r * osz + c] - 0.5f;
+                    h10 = (float)t->outer_h[r * osz + c + 1] - 0.5f;
+                    h01 = (float)t->outer_h[(r + 1) * osz + c] - 0.5f;
+                    h11 = (float)t->outer_h[(r + 1) * osz + c + 1] - 0.5f;
+                    for (k = 0; k < 3; k++) {
+                        c00[k] = (float)t->outer_rgb[(r * osz + c) * 3 + k] * (1.f / 255.f);
+                        c10[k] = (float)t->outer_rgb[(r * osz + c + 1) * 3 + k] * (1.f / 255.f);
+                        c01[k] = (float)t->outer_rgb[((r + 1) * osz + c) * 3 + k] * (1.f / 255.f);
+                        c11[k] = (float)t->outer_rgb[((r + 1) * osz + c + 1) * 3 + k] * (1.f / 255.f);
+                    }
+                    for (rr = 0; rr < 2; rr++) {
+                        for (cc = 0; cc < 2; cc++) {
+                            int gr = r + rr, gc = c + cc;
+                            int gl = gc > 0 ? gc - 1 : gc;
+                            int gR = gc + 1 < osz ? gc + 1 : gc;
+                            int gu = gr > 0 ? gr - 1 : gr;
+                            int gd = gr + 1 < osz ? gr + 1 : gr;
+                            nx00 = (float)(t->outer_h[gr * osz + gl] - t->outer_h[gr * osz + gR]);
+                            ny00 = cs * (float)ost * 2.f;
+                            nz00 = (float)(t->outer_h[gu * osz + gc] - t->outer_h[gd * osz + gc]);
+                            nrm[rr * 2 + cc][0] = nx00;
+                            nrm[rr * 2 + cc][1] = ny00;
+                            nrm[rr * 2 + cc][2] = nz00;
+                        }
+                    }
+                    p00.x = x0; p00.y = h00; p00.z = z0;
+                    p10.x = x1; p10.y = h10; p10.z = z0;
+                    p01.x = x0; p01.y = h01; p01.z = z1;
+                    p11.x = x1; p11.y = h11; p11.z = z1;
+                    push_vert(&ov[oc++], &p00, 0, 0, nrm[0][0], nrm[0][1], nrm[0][2], c00[0], c00[1], c00[2]);
+                    push_vert(&ov[oc++], &p10, 0, 0, nrm[1][0], nrm[1][1], nrm[1][2], c10[0], c10[1], c10[2]);
+                    push_vert(&ov[oc++], &p11, 0, 0, nrm[3][0], nrm[3][1], nrm[3][2], c11[0], c11[1], c11[2]);
+                    push_vert(&ov[oc++], &p00, 0, 0, nrm[0][0], nrm[0][1], nrm[0][2], c00[0], c00[1], c00[2]);
+                    push_vert(&ov[oc++], &p11, 0, 0, nrm[3][0], nrm[3][1], nrm[3][2], c11[0], c11[1], c11[2]);
+                    push_vert(&ov[oc++], &p01, 0, 0, nrm[2][0], nrm[2][1], nrm[2][2], c01[0], c01[1], c01[2]);
+                }
+            }
+            if (oc > 0) {
+                glGenVertexArrays(1, &view->outer_vao);
+                glGenBuffers(1, &view->outer_vbo);
+                glBindVertexArray(view->outer_vao);
+                glBindBuffer(GL_ARRAY_BUFFER, view->outer_vbo);
+                setup_vao_attribs();
+                glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)((size_t)oc * sizeof *ov), ov, GL_STATIC_DRAW);
+                glBindVertexArray(0);
+                view->nouter_verts = (int)oc;
+            }
+            free(ov);
+        }
+    }
+
     if (world && world->nmodels > 0 && world->ninstances > 0) {
         int i;
         view->models = calloc((size_t)world->nmodels, sizeof *view->models);
@@ -980,6 +1064,14 @@ static void draw_terrain_scene(GlView *view, float cx, float cy, float cz,
     }
     if (!wire) {
         draw_ocean_quad(view, cx, cz, ocean_span);
+    }
+    if (view->outer_vao && view->nouter_verts > 0) {
+        glUniform1i(view->u_use_tex, 0);
+        glBindVertexArray(view->outer_vao);
+        glEnable(GL_POLYGON_OFFSET_FILL);
+        glPolygonOffset(3.0f, 6.0f);
+        glDrawArrays(GL_TRIANGLES, 0, view->nouter_verts);
+        glDisable(GL_POLYGON_OFFSET_FILL);
     }
     glBindVertexArray(view->vao);
     glEnable(GL_POLYGON_OFFSET_FILL);
