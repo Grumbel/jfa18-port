@@ -188,14 +188,21 @@ static int load_objpal(const char *objdir, uint8_t pal[768]) {
     return 0;
 }
 
-static int find_or_add_model(WorldScene *s, const FamEntry *fe, const char *objdir) {
+static int find_or_add_model_state(WorldScene *s, const FamEntry *fe, const char *objdir,
+                                   const char *cache_tag, const int16_t *anim_state) {
     const char *name = fe->model;
+    char key[48];
     int i, t;
     char want[48], full[1280], err[160];
     uint8_t *bytes;
     size_t sz = 0;
+    if (cache_tag && cache_tag[0]) {
+        snprintf(key, sizeof key, "%.20s#%s", name, cache_tag);
+    } else {
+        snprintf(key, sizeof key, "%.31s", name);
+    }
     for (i = 0; i < s->nmodels; i++) {
-        if (!strcasecmp(s->models[i].name, name)) {
+        if (!strcasecmp(s->models[i].name, key)) {
             return i;
         }
     }
@@ -207,7 +214,7 @@ static int find_or_add_model(WorldScene *s, const FamEntry *fe, const char *objd
     i = s->nmodels++;
     memset(&s->models[i], 0, sizeof s->models[i]);
     s->models[i].is_runway = (fe->kind == 1);
-    snprintf(s->models[i].name, sizeof s->models[i].name, "%s", name);
+    snprintf(s->models[i].name, sizeof s->models[i].name, "%.31s", key);
     snprintf(want, sizeof want, "%s.3dg", name);
     if (find_ci(objdir, want, full, sizeof full)) {
         return i;
@@ -216,7 +223,7 @@ static int find_or_add_model(WorldScene *s, const FamEntry *fe, const char *objd
     if (!bytes) {
         return i;
     }
-    if (tdg_load(bytes, sz, &s->models[i].mesh, err, sizeof err) == 0 &&
+    if (tdg_load_state(bytes, sz, anim_state, &s->models[i].mesh, err, sizeof err) == 0 &&
         (s->models[i].mesh.nfaces > 0 || s->models[i].mesh.nlines > 0 ||
          s->models[i].mesh.npoints > 0)) {
         uint8_t objpal[768];
@@ -239,6 +246,10 @@ static int find_or_add_model(WorldScene *s, const FamEntry *fe, const char *objd
     }
     free(bytes);
     return i;
+}
+
+static int find_or_add_model(WorldScene *s, const FamEntry *fe, const char *objdir) {
+    return find_or_add_model_state(s, fe, objdir, NULL, NULL);
 }
 
 void world_free(WorldScene *s) {
@@ -494,7 +505,7 @@ static int find_or_add_wake_model(WorldScene *scene, const char *ship_stem, cons
     scene->models = grown;
     wm = &scene->models[scene->nmodels];
     memset(wm, 0, sizeof *wm);
-    snprintf(wm->name, sizeof wm->name, "%s", wname);
+    snprintf(wm->name, sizeof wm->name, "%.31s", wname);
     m = &wm->mesh;
     m->verts = calloc((size_t)max_quads * 4u, sizeof *m->verts);
     m->faces = calloc((size_t)max_quads, sizeof *m->faces);
@@ -692,7 +703,37 @@ int world_add_mission(WorldScene *scene, const Mission *mission,
         if (fdot) *fdot = 0;
         memset(&fe, 0, sizeof fe);
         snprintf(fe.model, sizeof fe.model, "%s", fstem);
-        mi = find_or_add_model(scene, &fe, objdir);
+        {
+            int16_t astate[256];
+            const char *tag = NULL;
+            const int16_t *sp = NULL;
+            int s;
+            for (s = 0; s < 256; s++) astate[s] = -1;
+            if (!strcasecmp(fstem, "f18ed")) {
+                if (f->speed_kts == 0) {
+                    /* Parked on deck: gear doors open, wings folded, canopy ~35 deg open. */
+                    astate[1] = 255; astate[4] = 255; astate[10] = 255; astate[14] = 100;
+                    tag = "park"; sp = astate;
+                } else if (f->alt_ft <= 1500 && f->speed_kts <= 220) {
+                    /* Carrier/runway approach: gear doors, tailhook, flaps, slats. */
+                    astate[1] = 255; astate[9] = 255; astate[10] = 255;
+                    astate[11] = 220; astate[17] = 190;
+                    tag = "app"; sp = astate;
+                }
+            } else if (!strcasecmp(fstem, "f14")) {
+                if (f->speed_kts >= 350) {
+                    astate[1] = 255; /* swept delta at high speed */
+                    tag = "swp"; sp = astate;
+                } else if (f->speed_kts >= 200) {
+                    astate[1] = 100; /* mid-sweep at cruise */
+                    tag = "mid"; sp = astate;
+                } else if (f->alt_ft <= 1500 && f->speed_kts <= 220) {
+                    astate[9] = 255; /* tailhook down on approach */
+                    tag = "app"; sp = astate;
+                }
+            }
+            mi = find_or_add_model_state(scene, &fe, objdir, tag, sp);
+        }
         if (mi < 0 || !scene->models[mi].valid) continue;
 
         if (f->wp_count > 0 && f->first_wp < (uint32_t)mission->nwaypoints) {
@@ -700,6 +741,20 @@ int world_add_mission(WorldScene *scene, const Mission *mission,
             bx = (float)((double)w0->x - cx);
             by = w0->y;
             bz = (float)((double)w0->z - cz);
+            /* Lift parked carrier aircraft (alt=0) onto the flight deck (NITB5 y=11.19). */
+            if (f->alt_ft == 0 && f->speed_kts == 0) {
+                int ui;
+                for (ui = 0; ui < mission->nunits; ui++) {
+                    const MissionUnit *u = &mission->units[ui];
+                    if (u->kind == 2 && u->has_pos) {
+                        float dx = u->x - w0->x, dz = u->z - w0->z;
+                        if (dx * dx + dz * dz < 160.f * 160.f) {
+                            by = 12.6f;
+                            break;
+                        }
+                    }
+                }
+            }
             if (f->wp_count >= 2 && f->first_wp + 1 < (uint32_t)mission->nwaypoints) {
                 const MissionWaypoint *w1 = &mission->waypoints[f->first_wp + 1];
                 float dx = w1->x - w0->x, dz = w1->z - w0->z;
