@@ -211,7 +211,8 @@ static int find_or_add_model(WorldScene *s, const FamEntry *fe, const char *objd
         return i;
     }
     if (tdg_load(bytes, sz, &s->models[i].mesh, err, sizeof err) == 0 &&
-        s->models[i].mesh.nfaces > 0) {
+        (s->models[i].mesh.nfaces > 0 || s->models[i].mesh.nlines > 0 ||
+         s->models[i].mesh.npoints > 0)) {
         uint8_t objpal[768];
         if (load_objpal(objdir, objpal) == 0) {
             tdg_apply_palette(&s->models[i].mesh, objpal);

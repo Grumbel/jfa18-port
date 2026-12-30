@@ -31,6 +31,10 @@ typedef struct {
     int ntex;
     Batch *batches;
     int nbatches;
+    GLuint lvao, lvbo;
+    int nlverts;
+    GLuint pvao, pvbo;
+    int npverts;
 } GlModel;
 
 typedef struct {
@@ -56,6 +60,10 @@ struct GlView {
     int ninstances;
     GLuint line_vao, line_vbo;
     int nline_verts;
+    GLuint mesh_lvao, mesh_lvbo;
+    int mesh_nlverts;
+    GLuint mesh_pvao, mesh_pvbo;
+    int mesh_npverts;
     GLuint picture;
     int pic_w, pic_h;
     int is_picture;
@@ -206,6 +214,10 @@ static void drop_assets(GlView *view) {
             free(m->batches);
             if (m->vbo) glDeleteBuffers(1, &m->vbo);
             if (m->vao) glDeleteVertexArrays(1, &m->vao);
+            if (m->lvbo) glDeleteBuffers(1, &m->lvbo);
+            if (m->lvao) glDeleteVertexArrays(1, &m->lvao);
+            if (m->pvbo) glDeleteBuffers(1, &m->pvbo);
+            if (m->pvao) glDeleteVertexArrays(1, &m->pvao);
         }
         free(view->models);
         view->models = NULL;
@@ -217,6 +229,12 @@ static void drop_assets(GlView *view) {
     if (view->line_vbo) { glDeleteBuffers(1, &view->line_vbo); view->line_vbo = 0; }
     if (view->line_vao) { glDeleteVertexArrays(1, &view->line_vao); view->line_vao = 0; }
     view->nline_verts = 0;
+    if (view->mesh_lvbo) { glDeleteBuffers(1, &view->mesh_lvbo); view->mesh_lvbo = 0; }
+    if (view->mesh_lvao) { glDeleteVertexArrays(1, &view->mesh_lvao); view->mesh_lvao = 0; }
+    view->mesh_nlverts = 0;
+    if (view->mesh_pvbo) { glDeleteBuffers(1, &view->mesh_pvbo); view->mesh_pvbo = 0; }
+    if (view->mesh_pvao) { glDeleteVertexArrays(1, &view->mesh_pvao); view->mesh_pvao = 0; }
+    view->mesh_npverts = 0;
     if (view->picture) {
         glDeleteTextures(1, &view->picture);
         view->picture = 0;
@@ -541,12 +559,65 @@ static void setup_vao_attribs(void) {
     glVertexAttribPointer(3, 3, GL_FLOAT, GL_FALSE, sizeof(Vert), (void *)(8 * sizeof(float)));
 }
 
+static void setup_vao_attribs(void);
+
+static void upload_mesh_extras(const TdgMesh *mesh,
+                               GLuint *lvao, GLuint *lvbo, int *nlverts,
+                               GLuint *pvao, GLuint *pvbo, int *npverts) {
+    uint32_t i;
+    *lvao = *lvbo = 0; *nlverts = 0;
+    *pvao = *pvbo = 0; *npverts = 0;
+    if (!mesh) return;
+    if (mesh->nlines > 0 && mesh->lines) {
+        Vert *lv = calloc((size_t)mesh->nlines * 2u, sizeof *lv);
+        if (lv) {
+            for (i = 0; i < mesh->nlines; i++) {
+                const TdgLine *l = &mesh->lines[i];
+                push_vert(&lv[i * 2], &mesh->verts[l->v0], 0, 0, 0, 1, 0, l->r, l->g, l->b);
+                push_vert(&lv[i * 2 + 1], &mesh->verts[l->v1], 0, 0, 0, 1, 0, l->r, l->g, l->b);
+            }
+            glGenVertexArrays(1, lvao);
+            glGenBuffers(1, lvbo);
+            glBindVertexArray(*lvao);
+            glBindBuffer(GL_ARRAY_BUFFER, *lvbo);
+            setup_vao_attribs();
+            glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)((size_t)mesh->nlines * 2u * sizeof *lv),
+                         lv, GL_STATIC_DRAW);
+            glBindVertexArray(0);
+            *nlverts = (int)mesh->nlines * 2;
+            free(lv);
+        }
+    }
+    if (mesh->npoints > 0 && mesh->points) {
+        Vert *pv = calloc((size_t)mesh->npoints, sizeof *pv);
+        if (pv) {
+            for (i = 0; i < mesh->npoints; i++) {
+                const TdgPoint *pt = &mesh->points[i];
+                push_vert(&pv[i], &mesh->verts[pt->v], 0, 0, 0, 1, 0, pt->r, pt->g, pt->b);
+            }
+            glGenVertexArrays(1, pvao);
+            glGenBuffers(1, pvbo);
+            glBindVertexArray(*pvao);
+            glBindBuffer(GL_ARRAY_BUFFER, *pvbo);
+            setup_vao_attribs();
+            glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)((size_t)mesh->npoints * sizeof *pv),
+                         pv, GL_STATIC_DRAW);
+            glBindVertexArray(0);
+            *npverts = (int)mesh->npoints;
+            free(pv);
+        }
+    }
+}
+
 void gl_set_mesh(GlView *view, const TdgMesh *mesh, const Image *textures) {
     drop_assets(view);
     mesh_bounds(mesh, &view->cx, &view->cy, &view->cz, &view->extent);
     upload_mesh_buffers(mesh, textures, view->vbo,
                         &view->textures, &view->ntex,
                         &view->batches, &view->nbatches);
+    upload_mesh_extras(mesh,
+                       &view->mesh_lvao, &view->mesh_lvbo, &view->mesh_nlverts,
+                       &view->mesh_pvao, &view->mesh_pvbo, &view->mesh_npverts);
 }
 
 void gl_set_terrain(GlView *view, const TerrainPatch *t, const WorldScene *world) {
@@ -672,6 +743,9 @@ void gl_set_terrain(GlView *view, const TerrainPatch *t, const WorldScene *world
                                     gm->vbo, &gm->textures, &gm->ntex,
                                     &gm->batches, &gm->nbatches);
                 glBindVertexArray(0);
+                upload_mesh_extras(&world->models[i].mesh,
+                                   &gm->lvao, &gm->lvbo, &gm->nlverts,
+                                   &gm->pvao, &gm->pvbo, &gm->npverts);
             }
             view->ninstances = world->ninstances;
             for (i = 0; i < world->ninstances; i++) {
@@ -895,12 +969,25 @@ void gl_draw(GlView *view, float yaw, float pitch, float zoom, int which, int wi
             float m[9];
             if (inst->model_idx < 0 || inst->model_idx >= view->nmodels) continue;
             gm = &view->models[inst->model_idx];
-            if (!gm->vao || !gm->nbatches) continue;
+            if (!gm->vao || (!gm->nbatches && !gm->nlverts && !gm->npverts)) continue;
             euler_mat3(inst->rot, m);
             glUniform3f(view->u_obj_pos, inst->x, inst->y, inst->z);
             glUniformMatrix3fv(view->u_obj_rot, 1, GL_FALSE, m);
-            glBindVertexArray(gm->vao);
-            draw_batches(view, gm->batches, gm->nbatches, which, wire);
+            if (gm->nbatches) {
+                glBindVertexArray(gm->vao);
+                draw_batches(view, gm->batches, gm->nbatches, which, wire);
+            }
+            if (gm->lvao && gm->nlverts > 0) {
+                glUniform1i(view->u_use_tex, 0);
+                glBindVertexArray(gm->lvao);
+                glDrawArrays(GL_LINES, 0, gm->nlverts);
+            }
+            if (gm->pvao && gm->npverts > 0 && !wire) {
+                glUniform1i(view->u_use_tex, 0);
+                glPointSize(2.f);
+                glBindVertexArray(gm->pvao);
+                glDrawArrays(GL_POINTS, 0, gm->npverts);
+            }
         }
         if (view->line_vao && view->nline_verts > 0) {
             glUniform3f(view->u_obj_pos, 0.f, 0.f, 0.f);
@@ -930,6 +1017,17 @@ void gl_draw(GlView *view, float yaw, float pitch, float zoom, int which, int wi
     }
     glBindVertexArray(view->vao);
     draw_batches(view, view->batches, view->nbatches, which, wire);
+    if (view->mesh_lvao && view->mesh_nlverts > 0) {
+        glUniform1i(view->u_use_tex, 0);
+        glBindVertexArray(view->mesh_lvao);
+        glDrawArrays(GL_LINES, 0, view->mesh_nlverts);
+    }
+    if (view->mesh_pvao && view->mesh_npverts > 0 && !wire) {
+        glUniform1i(view->u_use_tex, 0);
+        glPointSize(2.5f);
+        glBindVertexArray(view->mesh_pvao);
+        glDrawArrays(GL_POINTS, 0, view->mesh_npverts);
+    }
     glBindVertexArray(0);
     glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
 }

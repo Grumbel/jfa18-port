@@ -55,6 +55,10 @@ typedef struct {
     uint32_t nfaces, capfaces;
     TdgCorner *corners;
     uint32_t ncorners, capcorners;
+    TdgLine *lines;
+    uint32_t nlines, caplines;
+    TdgPoint *points;
+    uint32_t npoints, cappoints;
     uint32_t *seen;
     uint32_t seen_mask; /* capacity - 1, capacity is a power of two */
     uint32_t seenn;
@@ -684,6 +688,54 @@ static int take_face_f00(Parse *p, uint32_t payload) {
     return rc;
 }
 
+static int add_line(Parse *p, uint16_t v0, uint16_t v1, uint8_t color_idx) {
+    uint16_t p0, p1;
+    TdgLine *l;
+    if (push_placed(p, v0, &p0) != 0 || push_placed(p, v1, &p1) != 0) {
+        return 0;
+    }
+    if (p0 >= p->nverts || p1 >= p->nverts) {
+        return 0;
+    }
+    if (p->nlines == p->caplines) {
+        uint32_t cap = p->caplines ? p->caplines * 2 : 64;
+        TdgLine *grown = realloc(p->lines, (size_t)cap * sizeof *grown);
+        if (!grown) return -1;
+        p->lines = grown;
+        p->caplines = cap;
+    }
+    l = &p->lines[p->nlines++];
+    l->v0 = p0;
+    l->v1 = p1;
+    l->color_idx = color_idx;
+    l->r = 0.7f;
+    l->g = 0.7f;
+    l->b = 0.7f;
+    return 0;
+}
+
+static int add_point(Parse *p, uint16_t v, uint8_t color_idx) {
+    uint16_t pv;
+    TdgPoint *pt;
+    if (push_placed(p, v, &pv) != 0 || pv >= p->nverts) {
+        return 0;
+    }
+    if (p->npoints == p->cappoints) {
+        uint32_t cap = p->cappoints ? p->cappoints * 2 : 64;
+        TdgPoint *grown = realloc(p->points, (size_t)cap * sizeof *grown);
+        if (!grown) return -1;
+        p->points = grown;
+        p->cappoints = cap;
+    }
+    pt = &p->points[p->npoints++];
+    pt->v = pv;
+    pt->color_idx = color_idx;
+    pt->r = 1.0f;
+    pt->g = 1.0f;
+    pt->b = 0.9f;
+    return 0;
+}
+
 static int walk(Parse *p, uint32_t start, int depth) {
     uint32_t at = start;
     int fresh;
@@ -706,7 +758,18 @@ static int walk(Parse *p, uint32_t start, int depth) {
         if (!size || !in_range(p, payload, size)) {
             return 0;
         }
-        if (typ == 0x300) {
+        if (typ == 0x100) {
+            if (in_range(p, payload + 4, 2) &&
+                add_point(p, ru16(p->b + payload + 4), p->b[payload + 1])) {
+                return -1;
+            }
+        } else if (typ == 0x200) {
+            if (in_range(p, payload + 8, 6) &&
+                add_line(p, ru16(p->b + payload + 8), ru16(p->b + payload + 12),
+                         p->b[payload + 1])) {
+                return -1;
+            }
+        } else if (typ == 0x300) {
             if (take_face_300(p, payload)) {
                 return -1;
             }
@@ -1004,6 +1067,8 @@ int tdg_load(const uint8_t *bytes, size_t size, TdgMesh *mesh, char *err, size_t
     if (walk(&parse, at, 0)) {
         free(parse.faces);
         free(parse.corners);
+        free(parse.lines);
+        free(parse.points);
         free(parse.seen);
         free(parse.verts);
         free(parse.acolors);
@@ -1018,7 +1083,8 @@ int tdg_load(const uint8_t *bytes, size_t size, TdgMesh *mesh, char *err, size_t
 
     /* A splat such as BUCAMELB is four vertices and no face chunk.
        The positions are the quad, in order. */
-    if (parse.nfaces == 0 && (nverts == 3 || nverts == 4)) {
+    if (parse.nfaces == 0 && parse.nlines == 0 && parse.npoints == 0 &&
+        (nverts == 3 || nverts == 4)) {
         TdgCorner quad[4];
         for (i = 0; i < nverts; i++) {
             corner_clear(&quad[i], (uint16_t)i,
@@ -1044,6 +1110,10 @@ int tdg_load(const uint8_t *bytes, size_t size, TdgMesh *mesh, char *err, size_t
     mesh->nfaces = parse.nfaces;
     mesh->corners = parse.corners;
     mesh->ncorners = parse.ncorners;
+    mesh->lines = parse.lines;
+    mesh->nlines = parse.nlines;
+    mesh->points = parse.points;
+    mesh->npoints = parse.npoints;
     mesh->dropped = parse.dropped;
     return 0;
 }
@@ -1072,6 +1142,18 @@ void tdg_apply_palette(TdgMesh *mesh, const uint8_t pal[768]) {
             }
         }
     }
+    for (i = 0; i < mesh->nlines; i++) {
+        uint8_t ci = mesh->lines[i].color_idx;
+        mesh->lines[i].r = (float)pal[ci * 3 + 0] * (1.f / 255.f);
+        mesh->lines[i].g = (float)pal[ci * 3 + 1] * (1.f / 255.f);
+        mesh->lines[i].b = (float)pal[ci * 3 + 2] * (1.f / 255.f);
+    }
+    for (i = 0; i < mesh->npoints; i++) {
+        uint8_t ci = mesh->points[i].color_idx;
+        mesh->points[i].r = (float)pal[ci * 3 + 0] * (1.f / 255.f);
+        mesh->points[i].g = (float)pal[ci * 3 + 1] * (1.f / 255.f);
+        mesh->points[i].b = (float)pal[ci * 3 + 2] * (1.f / 255.f);
+    }
 }
 
 void tdg_free(TdgMesh *mesh) {
@@ -1079,5 +1161,7 @@ void tdg_free(TdgMesh *mesh) {
     free(mesh->textures);
     free(mesh->faces);
     free(mesh->corners);
+    free(mesh->lines);
+    free(mesh->points);
     memset(mesh, 0, sizeof *mesh);
 }

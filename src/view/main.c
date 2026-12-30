@@ -241,7 +241,7 @@ static float max_radius(const TdgMesh *mesh) {
 
 static int check_dir(const char *dir) {
     char **files = NULL;
-    int n, i, bad = 0, empty = 0, faces = 0;
+    int n, i, bad = 0, empty = 0, faces = 0, lines = 0, points = 0;
     n = collect(dir, &files, 0);
     if (n < 0) {
         fprintf(stderr, "cannot read %s\n", dir);
@@ -272,16 +272,18 @@ static int check_dir(const char *dir) {
                     base, mesh.dropped);
             bad++;
         }
-        if (!mesh.nfaces) {
+        if (!mesh.nfaces && !mesh.nlines && !mesh.npoints) {
             empty++;
-            printf("  no faces: %s (%u verts)\n", base, mesh.nverts);
+            printf("  empty: %s (%u verts)\n", base, mesh.nverts);
         }
         faces += (int)mesh.nfaces;
+        lines += (int)mesh.nlines;
+        points += (int)mesh.npoints;
         tdg_free(&mesh);
         free(bytes);
     }
-    printf("%d meshes, %d failed, %d with no faces, %d faces kept\n",
-           n, bad, empty, faces);
+    printf("%d meshes, %d failed, %d empty, %d faces, %d lines, %d lights kept\n",
+           n, bad, empty, faces, lines, points);
     for (i = 0; i < n; i++) {
         free(files[i]);
     }
@@ -442,8 +444,8 @@ static int view_load(View *v, const char *path, int rx, int ry, int has_region, 
             }
         }
         snprintf(v->title, sizeof v->title,
-                 "%s  %u verts  %u textured faces  %u plain faces",
-                 base, v->mesh.src_nverts, n8, n3);
+                 "%s  %u verts  %u tex  %u plain  %u lines  %u lights",
+                 base, v->mesh.src_nverts, n8, n3, v->mesh.nlines, v->mesh.npoints);
         printf("%s\n", v->title);
         if (v->mesh.ntex) {
             printf("  textures:");

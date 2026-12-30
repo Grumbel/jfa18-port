@@ -35,6 +35,18 @@ typedef struct {
 } TdgFace;
 
 typedef struct {
+    uint16_t v0, v1;
+    uint8_t color_idx;
+    float r, g, b;
+} TdgLine;
+
+typedef struct {
+    uint16_t v;
+    uint8_t color_idx;
+    float r, g, b;
+} TdgPoint;
+
+typedef struct {
     float radius;
     uint16_t flags; /* low word of the dword at file offset 0x10 */
     TdgVec *verts;
@@ -46,6 +58,10 @@ typedef struct {
     uint32_t nfaces;
     TdgCorner *corners;
     uint32_t ncorners;
+    TdgLine *lines;
+    uint32_t nlines;
+    TdgPoint *points;
+    uint32_t npoints;
     uint32_t dropped; /* faces rejected because an index was out of range */
 } TdgMesh;
 
