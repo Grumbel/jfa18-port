@@ -1149,7 +1149,7 @@ void gl_set_atmosphere(GlView *view, int has_env, int hour, int min, int weather
     float zn[3] = {0.32f, 0.46f, 0.82f};
     float oc[3] = {18.f / 255.f, 24.f / 255.f, 36.f / 255.f};
     float ld[3] = {0.4f, 0.8f, 0.45f};
-    float amb = 0.52f, dif = 0.68f, fog_mul = 1.0f;
+    float amb = 0.44f, dif = 0.56f, fog_mul = 1.0f;
     int k;
     if (!view) return;
     if (has_env) {
@@ -1179,8 +1179,8 @@ void gl_set_atmosphere(GlView *view, int has_env, int hour, int min, int weather
         ld[0] = az * 0.85f;
         ld[1] = fmaxf(0.18f, elev > 0.f ? elev : 0.45f);
         ld[2] = 0.42f;
-        amb = lerpf(0.24f, 0.52f, day) + twi * 0.06f;
-        dif = lerpf(0.26f, 0.68f, day) + twi * 0.14f;
+        amb = lerpf(0.24f, 0.44f, day) + twi * 0.05f;
+        dif = lerpf(0.26f, 0.56f, day) + twi * 0.12f;
 
         /* Apply SMF weather preset (0 clear, 1 fair, 2 overcast, 3 foul, 4 storm). */
         if (weather == 1) {
@@ -1543,10 +1543,14 @@ static void draw_terrain_scene(GlView *view, float cx, float cy, float cz,
                             gm->spinners, gm->nspinners, pos3, m);
         }
         if (gm->pvao && gm->npverts > 0 && !wire) {
+            /* Draw 0x100 lights emissively (full brightness, larger glow at night). */
+            float night = clamp01((0.44f - view->ambient) / 0.20f);
             glUniform1i(view->u_use_tex, 0);
-            glPointSize(1.5f);
+            glUniform2f(view->u_light_params, 1.0f, 0.0f);
+            glPointSize(lerpf(1.25f, 2.75f, night));
             glBindVertexArray(gm->pvao);
             glDrawArrays(GL_POINTS, 0, gm->npverts);
+            glUniform2f(view->u_light_params, view->ambient, view->diffuse);
         }
     }
     if (view->line_vao && view->nline_verts > 0) {

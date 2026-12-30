@@ -60,11 +60,14 @@ dword).
 
 Next is a u32 count and that many 32-byte texture records. The name is a
 NUL-terminated 8.3 string at the start of the record (`SPLAT.PCX`,
-`Iceberg.pcx`, `F18EWNL2.PCX`). The floats at `+0x18` and `+0x1c` are
-multiplied by 2^-19 when the stored flags word is 0. That constant is at
-`0x5fc3bc`. `16777216` times the scale is 32. When the flags word is
-`0x8000` or `0x8001` the floats are kept, and they are often 1.0. The u32
-at `+0x14` takes several unrelated values and is not a reliable float.
+`Iceberg.pcx`, `F18EWNL2.PCX`). The u32 at `+0x14` packs a sprite-atlas
+decal grid as `(u16 frames_per_row, u16 frame_count)` (e.g. on
+`F18ED.3DG`, `lett1.pcx`/`lett2.pcx`/`emb1.pcx` have `0x00080004` = 4
+cols × 2 rows, `numb1.pcx` has `0x00100008` = 8 cols × 2 rows). The
+floats at `+0x18` and `+0x1c` are the cell UV scale (`1 / cols`, `1 /
+rows`) when the stored flags word is `0x8000` or `0x8001`; when it is 0
+they are multiplied by 2^-19 (constant at `0x5fc3bc`, where `16777216`
+times the scale is 32).
 
 Section A follows only when the stored flags word is not 0: a u32 count,
 then 16-byte records. It is usually empty. `F18ED.3DG` has 8. If byte 12
@@ -290,19 +293,9 @@ Also left out of the viewer on purpose:
 * The light callbacks themselves. `0x5b1bc0` only supplies the stored
   normal. The callback list is filled at runtime and writes the lit
   color. The viewer uses a Lambert shade of that normal, from both sides.
-* The texture-record u32 at `+0x14`, and the unit of the floats at `+0x18`
-  and `+0x1c`. The `2^-19` scale is in the loader. The unit is not.
-* The atlas UV base. When an `0x8000` flag bit `0x04` is set, the corner
-  floats are added to a frame stored on the texture record. The viewer
-  uses the corner floats alone. Burner sheets on `F18ED.3DG` are this
-  chunk, and some of their UVs fall outside 0..1, which repeats.
-* Chunk `0x200`. The two file vertices are inputs. The submitted segment
-  is computed, so it is not drawn. Chunk `0x504` is a real polygon, and
-  it is drawn only in the passes where bit 0 of `0x10bfc88` is clear.
-  The viewer does not pick a pass. `0x100` is one vertex and is not
-  filled in as a polygon.
-* `0x30000`. It carries the same angle words as `0x40000` and no 3×3. It
-  is not applied. `0x70000` is runtime part state, not a bind pose.
+* The atlas UV frame selection for `0x8000` flag bit `0x04` (squadron
+  emblems, tail letters, and modex numbers from `lett*.pcx`/`numb*.pcx`/
+  `emb*.pcx`). The viewer uses frame 0 (corner UVs alone).
 * The `0x10000` side order and the polygon skip in `0x5b1f00`. The viewer
   follows `+6`, then `+0`, then `+4`, and it draws every face that passes
   the other checks.
@@ -311,7 +304,6 @@ Also left out of the viewer on purpose:
   transforms the section-C record indexed by the word at `+8`. On an
   `0x8000` the index is the word at `+0x0c`. That record is the one
   `0x5b1f00` tested. The ordinary shade does not use that path.
-* The animated limits on a `0x40000` node. The picture is the rest pose.
 * 266 vertices of `F18ED.3DG` and 56 of `AEND01B.3DG` belong to no drawn
   polygon. They are not fanned into faces.
 
