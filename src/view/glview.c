@@ -760,12 +760,22 @@ void gl_set_terrain(GlView *view, const TerrainPatch *t, const WorldScene *world
                     else { n11x = nx; n11y = ny; n11z = nz; }
                 }
             }
-            push_vert(&verts[cursor++], &p00, u0, v0, n00x, n00y, n00z, 1, 1, 1);
-            push_vert(&verts[cursor++], &p10, u1, v0, n10x, n10y, n10z, 1, 1, 1);
-            push_vert(&verts[cursor++], &p11, u1, v1, n11x, n11y, n11z, 1, 1, 1);
-            push_vert(&verts[cursor++], &p00, u0, v0, n00x, n00y, n00z, 1, 1, 1);
-            push_vert(&verts[cursor++], &p11, u1, v1, n11x, n11y, n11z, 1, 1, 1);
-            push_vert(&verts[cursor++], &p01, u0, v1, n01x, n01y, n01z, 1, 1, 1);
+            {
+                float s00 = t->shade ? (float)t->shade[r * n + c] * (1.f / 224.f) : 1.f;
+                float s10 = t->shade ? (float)t->shade[r * n + c + 1] * (1.f / 224.f) : 1.f;
+                float s01 = t->shade ? (float)t->shade[(r + 1) * n + c] * (1.f / 224.f) : 1.f;
+                float s11 = t->shade ? (float)t->shade[(r + 1) * n + c + 1] * (1.f / 224.f) : 1.f;
+                if (s00 < 0.72f) s00 = 0.72f; if (s00 > 1.15f) s00 = 1.15f;
+                if (s10 < 0.72f) s10 = 0.72f; if (s10 > 1.15f) s10 = 1.15f;
+                if (s01 < 0.72f) s01 = 0.72f; if (s01 > 1.15f) s01 = 1.15f;
+                if (s11 < 0.72f) s11 = 0.72f; if (s11 > 1.15f) s11 = 1.15f;
+                push_vert(&verts[cursor++], &p00, u0, v0, n00x, n00y, n00z, s00, s00, s00);
+                push_vert(&verts[cursor++], &p10, u1, v0, n10x, n10y, n10z, s10, s10, s10);
+                push_vert(&verts[cursor++], &p11, u1, v1, n11x, n11y, n11z, s11, s11, s11);
+                push_vert(&verts[cursor++], &p00, u0, v0, n00x, n00y, n00z, s00, s00, s00);
+                push_vert(&verts[cursor++], &p11, u1, v1, n11x, n11y, n11z, s11, s11, s11);
+                push_vert(&verts[cursor++], &p01, u0, v1, n01x, n01y, n01z, s01, s01, s01);
+            }
         }
     }
     view->batches[0].first = 0;
@@ -1130,8 +1140,8 @@ static void draw_ocean_quad(const GlView *view, float cx, float cz, float half_s
 static void draw_terrain_scene(GlView *view, float cx, float cy, float cz,
                                float cam_d, float yaw, float pitch, int which, int wire) {
     static const float IDENT[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
-    float far_fog = fmaxf(view->terrain_span * 0.48f, 16000.f);
-    float near_fog = far_fog * 0.12f;
+    float far_fog = fmaxf(view->terrain_span * 0.52f, 17500.f) + cam_d * 1.1f;
+    float near_fog = fmaxf(far_fog * 0.15f, cam_d * 0.95f);
     float ocean_span = fmaxf(far_fog * 6.f, cam_d * 8.f);
     int i;
     if (!wire) {

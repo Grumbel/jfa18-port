@@ -410,11 +410,14 @@ F-15E entries whose `.3dg` files are not shipped (e.g. `f111b.3dg`,
 
 ## Object sidecars (`Ncape/OBJECTS/`)
 
-* **`.WAK`** (24 files, 252 B): ship wake emitters. `u32 count` (`1..6`,
-  e.g. `1` on `FERRY01.WAK`, `4` on `CARGO.WAK`, `5` on `ICEBRK1.WAK`,
-  `6` on `KUZ06.WAK`) followed by `count * 3 + 2` non-zero `f32` values
-  (`count` 3-float hull/wake emitter stations plus 2 trailing floats,
-  zero-padded to 252 bytes).
+* **`.WAK`** (24 files, 252 B): ship waterline hull/wake profile.
+  `u32 n_segs` (`1..7`), `f32 z_bow` (waterline bow offset along `-Z`),
+  `f32 max_half_beam`, followed by `n_segs` triples of
+  `(f32 seg_len, f32 x_port_end, f32 dx_per_dz)` describing the port
+  waterline half-hull (mirrored for starboard `+X`), zero-padded to
+  252 bytes. Verified on `NITB5.WAK` (`n_segs=6`, `z_bow=-87.05`,
+  `max_half_beam=10.45`, running to stern `z=+67.55`, total waterline
+  length `154.61` with `x_port_end[i] = x_port_end[i-1] + seg_len * dx_per_dz`).
 * **`.SPN`** (10 files): sub-part `.3dg` spawn list (landing gear,
   break-apart fuselage chunks, default pylon stores). Repeated
   `(u32 len, char name[len])` where `len` includes the trailing NUL and

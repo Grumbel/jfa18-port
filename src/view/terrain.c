@@ -156,6 +156,7 @@ void terrain_free(TerrainPatch *t) {
     free(t->height);
     free(t->tile);
     free(t->attr);
+    free(t->shade);
     free(t->outer_h);
     free(t->outer_rgb);
     image_free(&t->atlas);
@@ -223,7 +224,8 @@ int terrain_load_patch(const char *smp_path, int cx, int cy, int size,
     out->height = calloc((size_t)size * (size_t)size, sizeof *out->height);
     out->tile = calloc((size_t)size * (size_t)size, sizeof *out->tile);
     out->attr = calloc((size_t)size * (size_t)size, sizeof *out->attr);
-    if (!out->height || !out->tile || !out->attr) {
+    out->shade = calloc((size_t)size * (size_t)size, sizeof *out->shade);
+    if (!out->height || !out->tile || !out->attr || !out->shade) {
         fclose(f);
         terrain_free(out);
         set_err(err, err_size, "out of memory");
@@ -272,6 +274,7 @@ int terrain_load_patch(const char *smp_path, int cx, int cy, int size,
                         cell = blk + (size_t)(ry * 3 + rx) * 8u;
                         idx = (size_t)r * (size_t)size + (size_t)c;
                         out->attr[idx] = cell[0];
+                        out->shade[idx] = cell[1];
                         out->height[idx] = (int16_t)ru16(cell + 2);
                         out->tile[idx] = ru16(cell + 4);
                     }
@@ -362,11 +365,21 @@ int terrain_load_patch(const char *smp_path, int cx, int cy, int size,
                               ((long)(gr % 3) * 3L + (long)(gc % 3)) * 8L;
                         if (fseek(sf, off, SEEK_SET) == 0 && fread(cell, 1, 8, sf) == 8) {
                             uint16_t t_id = ru16(cell + 4);
+                            float sh = (float)cell[1] * (1.f / 224.f);
+                            int sr, sg, sb;
                             if (t_id >= NTILES) t_id = 0;
+                            if (sh < 0.72f) sh = 0.72f;
+                            if (sh > 1.15f) sh = 1.15f;
+                            sr = (int)((float)avg[t_id * 3 + 0] * sh);
+                            sg = (int)((float)avg[t_id * 3 + 1] * sh);
+                            sb = (int)((float)avg[t_id * 3 + 2] * sh);
+                            if (sr > 255) sr = 255;
+                            if (sg > 255) sg = 255;
+                            if (sb > 255) sb = 255;
                             out->outer_h[idx] = (int16_t)ru16(cell + 2);
-                            out->outer_rgb[idx * 3 + 0] = avg[t_id * 3 + 0];
-                            out->outer_rgb[idx * 3 + 1] = avg[t_id * 3 + 1];
-                            out->outer_rgb[idx * 3 + 2] = avg[t_id * 3 + 2];
+                            out->outer_rgb[idx * 3 + 0] = (uint8_t)sr;
+                            out->outer_rgb[idx * 3 + 1] = (uint8_t)sg;
+                            out->outer_rgb[idx * 3 + 2] = (uint8_t)sb;
                         }
                     }
                 }

@@ -21,6 +21,7 @@ typedef struct {
     int16_t *height; /* size * size vertex elevations */
     uint16_t *tile;  /* size * size tile indices into NCAPE.TIL */
     uint8_t *attr;   /* size * size attribute/flag bytes (+0x00) */
+    uint8_t *shade;  /* size * size baked slope-shade bytes (+0x01, 0xe0=flat) */
     Image atlas;     /* 1024 x 1056 RGBA8 (32 cols x 33 rows of 32x32 tiles) */
     int outer_size;      /* coarse horizon grid vertices per side */
     int outer_stride;    /* SMP cells per outer vertex */
