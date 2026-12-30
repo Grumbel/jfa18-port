@@ -256,14 +256,14 @@ void world_free(WorldScene *s) {
 }
 
 static int add_focus(WorldScene *s, const char *label,
-                     float x, float y, float z, float wx, float wz, float ext) {
+                     float x, float y, float z, float wx, float wz, float yaw, float ext) {
     WorldFocus *g = realloc(s->focuses, (size_t)(s->nfocuses + 1) * sizeof *g);
     WorldFocus *f;
     if (!g) return -1;
     s->focuses = g;
     f = &s->focuses[s->nfocuses++];
     snprintf(f->label, sizeof f->label, "%s", label);
-    f->x = x; f->y = y; f->z = z; f->wx = wx; f->wz = wz; f->extent = ext;
+    f->x = x; f->y = y; f->z = z; f->wx = wx; f->wz = wz; f->yaw = yaw; f->extent = ext;
     return 0;
 }
 
@@ -559,7 +559,7 @@ int world_add_mission(WorldScene *scene, const Mission *mission,
             wi->form_back = FB[k];
         }
         add_focus(scene, f->name, bx, by + 2.f, bz,
-                  (float)cx + bx, (float)cz + bz, 190.f);
+                  (float)cx + bx, (float)cz + bz, yaw, 190.f);
     }
 
     /* 3. Spawn mobile ships (y=0) and vehicles (y=ground) from mission->units. */
@@ -602,7 +602,7 @@ int world_add_mission(WorldScene *scene, const Mission *mission,
         }
         if (u->kind == 2) {
             add_focus(scene, u->label[0] ? u->label : u->model, ux, uy + 15.f, uz,
-                      u->x, u->z, 380.f);
+                      u->x, u->z, u->yaw, 380.f);
         }
     }
 
@@ -621,7 +621,7 @@ int world_add_mission(WorldScene *scene, const Mission *mission,
                 site_idx++;
                 snprintf(slabel, sizeof slabel, "Site %d", site_idx);
                 add_focus(scene, slabel, (float)(x - cx), gy + 8.f, (float)(z - cz),
-                          (float)x, (float)z, 220.f);
+                          (float)x, (float)z, 0.f, 220.f);
             }
             pos += 4 + rlen;
         }
@@ -747,6 +747,7 @@ void world_update_mission(WorldScene *scene, const Mission *mission,
                     scene->focuses[wi->focus_idx].z = (float)((double)wz - cz);
                     scene->focuses[wi->focus_idx].wx = wx;
                     scene->focuses[wi->focus_idx].wz = wz;
+                    scene->focuses[wi->focus_idx].yaw = yaw;
                 }
             }
         } else if (wi->anim_kind == 2 && wi->anim_idx >= 0 && wi->anim_idx < mission->nunits) {
@@ -766,6 +767,7 @@ void world_update_mission(WorldScene *scene, const Mission *mission,
                 scene->focuses[wi->focus_idx].z = wi->z;
                 scene->focuses[wi->focus_idx].wx = wx;
                 scene->focuses[wi->focus_idx].wz = wz;
+                scene->focuses[wi->focus_idx].yaw = yaw;
             }
         }
     }

@@ -39,6 +39,7 @@ typedef struct {
     char label[64];
     float x, y, z, extent;
     float wx, wz;     /* absolute world coordinates for patch recentering */
+    float yaw;        /* entity heading (radians, -Z forward) for chase camera */
 } WorldFocus;
 
 typedef struct {

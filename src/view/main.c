@@ -312,13 +312,15 @@ static void usage(void) {
             "  --patch N       Cells per side for .smp terrain (default 128)\n"
             "  --focus N       Mission entity index to focus (Tab/[ / ] cycles)\n"
             "  --time SEC      Advance mission playback to SEC seconds\n"
+            "  --chase         Lock camera behind focused flight/ship heading\n"
             "  --wire          Draw edges\n"
             "  --faces 1|2|3   1 textured faces, 2 plain faces, 3 both (default)\n"
             "  --check         Parse every .3dg in a directory and report mismatches\n"
             "\n"
             "In terrain/mission view, press F to toggle free-fly camera (WASD + Q/E,\n"
-            "Shift boosts speed, drag to look). In mission view, Space plays/pauses\n"
-            "routes, - / = change speed (1x..64x), and R resets time to 0.\n");
+            "Shift boosts speed, drag to look). In mission view, C toggles chase\n"
+            "camera, Space plays/pauses routes, - / = change speed (1x..64x), and\n"
+            "R resets time to 0.\n");
 }
 
 typedef struct {
@@ -530,7 +532,7 @@ int main(int argc, char **argv) {
     int wire = 0, which = 3, check = 0;
     int region_x = 720, region_y = 2480, has_region = 0, patch = 128, focus_idx = 0;
     float sim_time = 0.f, sim_scale = 8.f;
-    int playing = 0;
+    int playing = 0, chase = 0;
     int i;
     for (i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "-h") || !strcmp(argv[i], "--help")) {
@@ -566,6 +568,8 @@ int main(int argc, char **argv) {
             focus_idx = atoi(argv[++i]);
         } else if (!strcmp(argv[i], "--time") && i + 1 < argc) {
             sim_time = (float)atof(argv[++i]);
+        } else if (!strcmp(argv[i], "--chase")) {
+            chase = 1;
         } else if (!strcmp(argv[i], "--wire")) {
             wire = 1;
         } else if (!strcmp(argv[i], "--faces") && i + 1 < argc) {
@@ -708,6 +712,10 @@ int main(int argc, char **argv) {
                 gl_update_instances(gl, &view.world);
                 gl_set_focus(gl, wf->x, wf->y, wf->z, wf->extent);
             }
+            if (chase) {
+                yaw = -view.world.focuses[focus_idx].yaw;
+                pitch = 0.22f;
+            }
         }
         gl_draw(gl, yaw, pitch, zoom, which, wire);
         if (shot) {
@@ -738,8 +746,18 @@ int main(int argc, char **argv) {
                         SDL_Keycode key = ev.key.key;
                         if (key == SDLK_ESCAPE || (!free_fly && key == SDLK_Q)) {
                             running = 0;
+                        } else if (key == SDLK_C && view.world.nfocuses > 0) {
+                            chase = !chase;
+                            if (chase) {
+                                free_fly = 0;
+                                yaw = -view.world.focuses[focus_idx].yaw;
+                                pitch = 0.22f;
+                            }
+                            printf("  camera: %s\n", chase ? "chase" : "orbit");
+                            redraw = 1;
                         } else if (key == SDLK_F && view.is_terrain) {
                             free_fly = !free_fly;
+                            if (free_fly) chase = 0;
                             if (free_fly) {
                                 float fx = sinf(yaw) * cosf(pitch);
                                 float fy = -sinf(pitch);
@@ -804,6 +822,10 @@ int main(int argc, char **argv) {
                             focus_idx = (focus_idx + dir + view.world.nfocuses) % view.world.nfocuses;
                             apply_focus(&view, gl, window, files[index], &focus_idx,
                                         &region_x, &region_y, &has_region, patch);
+                            if (chase) {
+                                yaw = -view.world.focuses[focus_idx].yaw;
+                                pitch = 0.22f;
+                            }
                             free_fly = 0;
                             redraw = 1;
                         } else if (key == SDLK_SPACE && view.mission.nflights > 0) {
@@ -885,7 +907,21 @@ int main(int argc, char **argv) {
                     gl_update_instances(gl, &view.world);
                     if (!free_fly && view.world.nfocuses > 0) {
                         const WorldFocus *wf = &view.world.focuses[focus_idx];
+                        float cs = view.terrain.cell_size;
+                        float pcx = ((float)view.terrain.origin_x + (float)(view.terrain.size - 1) * 0.5f) * cs;
+                        float pcz = ((float)view.terrain.origin_y + (float)(view.terrain.size - 1) * 0.5f) * cs;
+                        float limit = (float)view.terrain.size * cs * 0.35f;
+                        if (cs > 1.f && (fabsf(wf->wx - pcx) > limit || fabsf(wf->wz - pcz) > limit)) {
+                            apply_focus(&view, gl, window, files[index], &focus_idx,
+                                        &region_x, &region_y, &has_region, patch);
+                            world_update_mission(&view.world, &view.mission, &view.terrain, sim_time);
+                            gl_update_instances(gl, &view.world);
+                            wf = &view.world.focuses[focus_idx];
+                        }
                         gl_set_focus(gl, wf->x, wf->y, wf->z, wf->extent);
+                        if (chase) {
+                            yaw = -wf->yaw;
+                        }
                     }
                     redraw = 1;
                 }
