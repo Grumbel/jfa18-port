@@ -23,6 +23,10 @@ typedef struct {
     int model_idx;
     float x, y, z;    /* local patch coordinates (centered at patch center) */
     float rot[3];     /* Euler angles in radians (u16 * 2*pi/65536) */
+    int anim_kind;    /* 0 = static, 1 = flight, 2 = mobile unit */
+    int anim_idx;     /* index into mission->flights or mission->units */
+    int focus_idx;    /* index into WorldScene.focuses, or -1 */
+    float form_right, form_up, form_back; /* local formation offset */
 } WorldInstance;
 
 typedef struct {
@@ -60,6 +64,9 @@ int world_load_for_patch(const char *smp_path, TerrainPatch *patch,
    loaded terrain patch (using waypoint 0/1 heading when available). */
 int world_add_mission(WorldScene *scene, const Mission *mission,
                       const TerrainPatch *patch, const char *smp_path);
+/* Advances animated flights and mobile units along their SMF routes. */
+void world_update_mission(WorldScene *scene, const Mission *mission,
+                          const TerrainPatch *patch, float sim_time_sec);
 void world_free(WorldScene *scene);
 
 #endif

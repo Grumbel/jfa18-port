@@ -199,7 +199,13 @@ static int unpack_chunk(const uint8_t *file, size_t file_sz, uint32_t want_id,
 }
 
 void mission_free(Mission *m) {
+    int i;
     if (!m) return;
+    if (m->units) {
+        for (i = 0; i < m->nunits; i++) {
+            free(m->units[i].wps);
+        }
+    }
     free(m->flights);
     free(m->units);
     free(m->waypoints);
@@ -388,10 +394,22 @@ int mission_load(const char *cmf_path, Mission *out, char *err, size_t err_size)
                         }
                         if (nw > 0) {
                             const uint8_t *w0 = tail + p + 0x9c;
+                            uint32_t wi;
                             u->x = (float)ri32(w0 + 0x1c) * UNITS_PER_FOOT;
                             u->y = (float)ri32(w0 + 0x20) * UNITS_PER_FOOT;
                             u->z = (float)ri32(w0 + 0x24) * UNITS_PER_FOOT;
                             u->has_pos = 1;
+                            u->wps = calloc(nw, sizeof *u->wps);
+                            if (u->wps) {
+                                u->n_wps = (int)nw;
+                                for (wi = 0; wi < nw; wi++) {
+                                    const uint8_t *wn = w0 + (size_t)wi * 0x50u;
+                                    u->wps[wi].x = (float)ri32(wn + 0x1c) * UNITS_PER_FOOT;
+                                    u->wps[wi].y = (float)ri32(wn + 0x20) * UNITS_PER_FOOT;
+                                    u->wps[wi].z = (float)ri32(wn + 0x24) * UNITS_PER_FOOT;
+                                    u->wps[wi].speed_kts = (u->kind == 2) ? 20.f : 15.f;
+                                }
+                            }
                             if (nw >= 2) {
                                 const uint8_t *w1 = w0 + 0x50;
                                 float dx = (float)ri32(w1 + 0x1c) * UNITS_PER_FOOT - u->x;

@@ -391,6 +391,7 @@ int world_load_for_patch(const char *smp_path, TerrainPatch *patch,
                                 out->instances = g;
                                 cap_inst = next;
                             }
+                            memset(&out->instances[out->ninstances], 0, sizeof out->instances[out->ninstances]);
                             out->instances[out->ninstances].model_idx = mi;
                             out->instances[out->ninstances].x = (float)(x - cx);
                             out->instances[out->ninstances].y = (float)y;
@@ -398,6 +399,7 @@ int world_load_for_patch(const char *smp_path, TerrainPatch *patch,
                             out->instances[out->ninstances].rot[0] = (float)(ru16(body + 0x2c) * turn);
                             out->instances[out->ninstances].rot[1] = (float)(ru16(body + 0x2e) * turn);
                             out->instances[out->ninstances].rot[2] = (float)(ru16(body + 0x30) * turn);
+                            out->instances[out->ninstances].focus_idx = -1;
                             out->ninstances++;
                         }
                     }
@@ -464,6 +466,7 @@ int world_add_mission(WorldScene *scene, const Mission *mission,
                                 WorldInstance *wi;
                                 scene->instances = g;
                                 wi = &scene->instances[scene->ninstances++];
+                                memset(wi, 0, sizeof *wi);
                                 wi->model_idx = mi;
                                 wi->x = (float)(x - cx);
                                 wi->y = (float)y;
@@ -471,6 +474,7 @@ int world_add_mission(WorldScene *scene, const Mission *mission,
                                 wi->rot[0] = (float)(ru16(body + 0x2c) * turn);
                                 wi->rot[1] = (float)(ru16(body + 0x2e) * turn);
                                 wi->rot[2] = (float)(ru16(body + 0x30) * turn);
+                                wi->focus_idx = -1;
                             }
                         }
                     }
@@ -528,22 +532,34 @@ int world_add_mission(WorldScene *scene, const Mission *mission,
             bz = 0.f;
         }
         for (k = 0; k < f->count && k < 4; k++) {
+            static const float FR[4] = {0.f, 36.f, -40.f, -76.f};
+            static const float FU[4] = {0.f, 2.f, 4.f, 6.f};
+            static const float FB[4] = {0.f, 28.f, 32.f, 60.f};
+            float fx = -sinf(yaw), fz = -cosf(yaw);
+            float rx = cosf(yaw), rz = -sinf(yaw);
             WorldInstance *g = realloc(scene->instances,
                                        (size_t)(scene->ninstances + 1) * sizeof *g);
             WorldInstance *wi;
             if (!g) return -1;
             scene->instances = g;
             wi = &scene->instances[scene->ninstances++];
+            memset(wi, 0, sizeof *wi);
             wi->model_idx = mi;
-            wi->x = bx + (float)k * 32.f;
-            wi->y = by + (float)k * 2.f;
-            wi->z = bz - (float)k * 36.f;
+            wi->x = bx + rx * FR[k] - fx * FB[k];
+            wi->y = by + FU[k];
+            wi->z = bz + rz * FR[k] - fz * FB[k];
             wi->rot[0] = 0.f;
             wi->rot[1] = 0.f;
             wi->rot[2] = yaw;
+            wi->anim_kind = 1;
+            wi->anim_idx = i;
+            wi->focus_idx = (k == 0) ? scene->nfocuses : -1;
+            wi->form_right = FR[k];
+            wi->form_up = FU[k];
+            wi->form_back = FB[k];
         }
-        add_focus(scene, f->name, bx + 20.f, by + 2.f, bz - 20.f,
-                  (float)cx + bx + 20.f, (float)cz + bz - 20.f, 190.f);
+        add_focus(scene, f->name, bx, by + 2.f, bz,
+                  (float)cx + bx, (float)cz + bz, 190.f);
     }
 
     /* 3. Spawn mobile ships (y=0) and vehicles (y=ground) from mission->units. */
@@ -572,6 +588,7 @@ int world_add_mission(WorldScene *scene, const Mission *mission,
             if (!g) return -1;
             scene->instances = g;
             wi = &scene->instances[scene->ninstances++];
+            memset(wi, 0, sizeof *wi);
             wi->model_idx = mi;
             wi->x = ux;
             wi->y = uy;
@@ -579,6 +596,9 @@ int world_add_mission(WorldScene *scene, const Mission *mission,
             wi->rot[0] = 0.f;
             wi->rot[1] = 0.f;
             wi->rot[2] = u->yaw;
+            wi->anim_kind = 2;
+            wi->anim_idx = i;
+            wi->focus_idx = (u->kind == 2) ? scene->nfocuses : -1;
         }
         if (u->kind == 2) {
             add_focus(scene, u->label[0] ? u->label : u->model, ux, uy + 15.f, uz,
@@ -615,4 +635,138 @@ int world_add_mission(WorldScene *scene, const Mission *mission,
         scene->focus_extent = scene->focuses[0].extent;
     }
     return 0;
+}
+
+static float wrap_pi(float a) {
+    const float pi = 3.14159265358979323846f;
+    while (a > pi) a -= 2.f * pi;
+    while (a < -pi) a += 2.f * pi;
+    return a;
+}
+
+static void eval_route(const MissionWaypoint *wps, int n_wps, float default_kts,
+                       float sim_time_sec, int is_air,
+                       float *ox, float *oy, float *oz,
+                       float *opitch, float *oroll, float *oyaw) {
+    /* 1 knot = 1.68781 ft/s; 1 ft = 0.17411 world units. */
+    const float wps_per_kt = 1.68781f * 0.17411f;
+    float spd_kts = default_kts > 1.f ? default_kts : (is_air ? 350.f : 20.f);
+    float rem;
+    int s;
+    *opitch = 0.f; *oroll = 0.f; *oyaw = 0.f;
+    if (!wps || n_wps <= 0) {
+        *ox = *oy = *oz = 0.f;
+        return;
+    }
+    *ox = wps[0].x; *oy = wps[0].y; *oz = wps[0].z;
+    if (n_wps < 2) {
+        return;
+    }
+    if (sim_time_sec < 0.f) sim_time_sec = 0.f;
+    rem = sim_time_sec * spd_kts * wps_per_kt;
+    for (s = 0; s + 1 < n_wps; s++) {
+        const MissionWaypoint *a = &wps[s];
+        const MissionWaypoint *b = &wps[s + 1];
+        float dx = b->x - a->x, dy = b->y - a->y, dz = b->z - a->z;
+        float horiz = hypotf(dx, dz);
+        float seg_len = sqrtf(dx * dx + dy * dy + dz * dz);
+        float yaw = (horiz > 1.f) ? atan2f(-dx, -dz) : 0.f;
+        float pitch = (horiz > 1.f) ? atan2f(dy, horiz) : 0.f;
+        float seg_spd = a->speed_kts > 1.f ? a->speed_kts : spd_kts;
+        if (s > 0 && seg_spd != spd_kts && seg_len > 1.f) {
+            rem *= (seg_spd / spd_kts);
+            spd_kts = seg_spd;
+        }
+        if (seg_len < 1e-3f) {
+            continue;
+        }
+        if (rem <= seg_len || s + 2 >= n_wps) {
+            float t = rem / seg_len;
+            if (t > 1.f) t = 1.f;
+            *ox = a->x + dx * t;
+            *oy = a->y + dy * t;
+            *oz = a->z + dz * t;
+            *oyaw = yaw;
+            *opitch = is_air ? pitch : 0.f;
+            if (is_air && s + 2 < n_wps) {
+                float dist_left = seg_len - rem;
+                const float bank_zone = 600.f;
+                if (dist_left < bank_zone) {
+                    const MissionWaypoint *c = &wps[s + 2];
+                    float ndx = c->x - b->x, ndz = c->z - b->z;
+                    if (ndx * ndx + ndz * ndz > 1.f) {
+                        float nyaw = atan2f(-ndx, -ndz);
+                        float dyaw = wrap_pi(nyaw - yaw);
+                        float w = 1.f - dist_left / bank_zone;
+                        float roll = dyaw * 0.75f * w;
+                        if (roll > 0.78f) roll = 0.78f;
+                        if (roll < -0.78f) roll = -0.78f;
+                        *oroll = roll;
+                    }
+                }
+            }
+            return;
+        }
+        rem -= seg_len;
+    }
+}
+
+void world_update_mission(WorldScene *scene, const Mission *mission,
+                          const TerrainPatch *patch, float sim_time_sec) {
+    double cs, cx, cz;
+    int i;
+    if (!scene || !mission || !patch || patch->size < 2) {
+        return;
+    }
+    cs = (double)patch->cell_size;
+    cx = ((double)patch->origin_x + (double)(patch->size - 1) * 0.5) * cs;
+    cz = ((double)patch->origin_y + (double)(patch->size - 1) * 0.5) * cs;
+    for (i = 0; i < scene->ninstances; i++) {
+        WorldInstance *wi = &scene->instances[i];
+        float wx, wy, wz, pitch = 0.f, roll = 0.f, yaw = 0.f;
+        if (wi->anim_kind == 1 && wi->anim_idx >= 0 && wi->anim_idx < mission->nflights) {
+            const MissionFlight *f = &mission->flights[wi->anim_idx];
+            if (f->wp_count == 0 || f->first_wp >= (uint32_t)mission->nwaypoints) continue;
+            {
+                int avail = mission->nwaypoints - (int)f->first_wp;
+                int nw = (int)f->wp_count < avail ? (int)f->wp_count : avail;
+                float fx, fz, rx, rz;
+                eval_route(&mission->waypoints[f->first_wp], nw, (float)f->speed_kts,
+                           sim_time_sec, 1, &wx, &wy, &wz, &pitch, &roll, &yaw);
+                fx = -sinf(yaw); fz = -cosf(yaw);
+                rx = cosf(yaw);  rz = -sinf(yaw);
+                wi->x = (float)((double)wx - cx) + rx * wi->form_right - fx * wi->form_back;
+                wi->y = wy + wi->form_up;
+                wi->z = (float)((double)wz - cz) + rz * wi->form_right - fz * wi->form_back;
+                wi->rot[0] = pitch;
+                wi->rot[1] = roll;
+                wi->rot[2] = yaw;
+                if (wi->focus_idx >= 0 && wi->focus_idx < scene->nfocuses) {
+                    scene->focuses[wi->focus_idx].x = (float)((double)wx - cx);
+                    scene->focuses[wi->focus_idx].y = wy + 2.f;
+                    scene->focuses[wi->focus_idx].z = (float)((double)wz - cz);
+                    scene->focuses[wi->focus_idx].wx = wx;
+                    scene->focuses[wi->focus_idx].wz = wz;
+                }
+            }
+        } else if (wi->anim_kind == 2 && wi->anim_idx >= 0 && wi->anim_idx < mission->nunits) {
+            const MissionUnit *u = &mission->units[wi->anim_idx];
+            if (!u->has_pos || u->n_wps < 2 || !u->wps) continue;
+            eval_route(u->wps, u->n_wps, (u->kind == 2) ? 20.f : 15.f,
+                       sim_time_sec, 0, &wx, &wy, &wz, &pitch, &roll, &yaw);
+            wi->x = (float)((double)wx - cx);
+            wi->y = (u->kind == 2) ? 0.f : sample_patch_y(patch, (double)wx, (double)wz);
+            wi->z = (float)((double)wz - cz);
+            wi->rot[0] = 0.f;
+            wi->rot[1] = 0.f;
+            wi->rot[2] = yaw;
+            if (wi->focus_idx >= 0 && wi->focus_idx < scene->nfocuses) {
+                scene->focuses[wi->focus_idx].x = wi->x;
+                scene->focuses[wi->focus_idx].y = wi->y + 15.f;
+                scene->focuses[wi->focus_idx].z = wi->z;
+                scene->focuses[wi->focus_idx].wx = wx;
+                scene->focuses[wi->focus_idx].wz = wz;
+            }
+        }
+    }
 }

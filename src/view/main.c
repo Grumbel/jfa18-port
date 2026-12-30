@@ -311,12 +311,14 @@ static void usage(void) {
             "  --region X,Y    Center cell for .smp terrain (default 720,2480)\n"
             "  --patch N       Cells per side for .smp terrain (default 128)\n"
             "  --focus N       Mission entity index to focus (Tab/[ / ] cycles)\n"
+            "  --time SEC      Advance mission playback to SEC seconds\n"
             "  --wire          Draw edges\n"
             "  --faces 1|2|3   1 textured faces, 2 plain faces, 3 both (default)\n"
             "  --check         Parse every .3dg in a directory and report mismatches\n"
             "\n"
             "In terrain/mission view, press F to toggle free-fly camera (WASD + Q/E,\n"
-            "Shift boosts speed, drag to look).\n");
+            "Shift boosts speed, drag to look). In mission view, Space plays/pauses\n"
+            "routes, - / = change speed (1x..64x), and R resets time to 0.\n");
 }
 
 typedef struct {
@@ -527,6 +529,8 @@ int main(int argc, char **argv) {
     float zoom = 1.f;
     int wire = 0, which = 3, check = 0;
     int region_x = 720, region_y = 2480, has_region = 0, patch = 128, focus_idx = 0;
+    float sim_time = 0.f, sim_scale = 8.f;
+    int playing = 0;
     int i;
     for (i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "-h") || !strcmp(argv[i], "--help")) {
@@ -560,6 +564,8 @@ int main(int argc, char **argv) {
             }
         } else if (!strcmp(argv[i], "--focus") && i + 1 < argc) {
             focus_idx = atoi(argv[++i]);
+        } else if (!strcmp(argv[i], "--time") && i + 1 < argc) {
+            sim_time = (float)atof(argv[++i]);
         } else if (!strcmp(argv[i], "--wire")) {
             wire = 1;
         } else if (!strcmp(argv[i], "--faces") && i + 1 < argc) {
@@ -689,10 +695,19 @@ int main(int argc, char **argv) {
             status = 1;
             goto done;
         }
+        if (sim_time > 0.f && view.mission.nflights > 0) {
+            world_update_mission(&view.world, &view.mission, &view.terrain, sim_time);
+        }
         upload_view(gl, &view);
         if (view.world.nfocuses > 0) {
             apply_focus(&view, gl, window, files[index], &focus_idx,
                         &region_x, &region_y, &has_region, patch);
+            if (sim_time > 0.f && view.mission.nflights > 0) {
+                const WorldFocus *wf = &view.world.focuses[focus_idx];
+                world_update_mission(&view.world, &view.mission, &view.terrain, sim_time);
+                gl_update_instances(gl, &view.world);
+                gl_set_focus(gl, wf->x, wf->y, wf->z, wf->extent);
+            }
         }
         gl_draw(gl, yaw, pitch, zoom, which, wire);
         if (shot) {
@@ -791,6 +806,26 @@ int main(int argc, char **argv) {
                                         &region_x, &region_y, &has_region, patch);
                             free_fly = 0;
                             redraw = 1;
+                        } else if (key == SDLK_SPACE && view.mission.nflights > 0) {
+                            playing = !playing;
+                            printf("  playback: %s (t=%.1fs, %.0fx)\n",
+                                   playing ? "play" : "pause", sim_time, sim_scale);
+                            redraw = 1;
+                        } else if ((key == SDLK_EQUALS || key == SDLK_PLUS) && view.mission.nflights > 0) {
+                            if (sim_scale < 64.f) sim_scale *= 2.f;
+                            printf("  speed: %.0fx\n", sim_scale);
+                        } else if (key == SDLK_MINUS && view.mission.nflights > 0) {
+                            if (sim_scale > 1.f) sim_scale *= 0.5f;
+                            printf("  speed: %.0fx\n", sim_scale);
+                        } else if (key == SDLK_R && view.mission.nflights > 0) {
+                            sim_time = 0.f;
+                            world_update_mission(&view.world, &view.mission, &view.terrain, sim_time);
+                            gl_update_instances(gl, &view.world);
+                            if (view.world.nfocuses > 0) {
+                                apply_focus(&view, gl, window, files[index], &focus_idx,
+                                            &region_x, &region_y, &has_region, patch);
+                            }
+                            redraw = 1;
                         } else if (key == SDLK_W && !free_fly) {
                             wire = !wire;
                             redraw = 1;
@@ -843,6 +878,16 @@ int main(int argc, char **argv) {
                     if (ks[SDL_SCANCODE_A]) { cam_x -= rx * spd * dt; cam_z -= rz * spd * dt; redraw = 1; }
                     if (ks[SDL_SCANCODE_E]) { cam_y += spd * dt; redraw = 1; }
                     if (ks[SDL_SCANCODE_Q]) { cam_y -= spd * dt; redraw = 1; }
+                }
+                if (playing && view.mission.nflights > 0) {
+                    sim_time += dt * sim_scale;
+                    world_update_mission(&view.world, &view.mission, &view.terrain, sim_time);
+                    gl_update_instances(gl, &view.world);
+                    if (!free_fly && view.world.nfocuses > 0) {
+                        const WorldFocus *wf = &view.world.focuses[focus_idx];
+                        gl_set_focus(gl, wf->x, wf->y, wf->z, wf->extent);
+                    }
+                    redraw = 1;
                 }
                 if (upload) {
                     upload_view(gl, &view);

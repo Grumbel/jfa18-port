@@ -791,6 +791,22 @@ void gl_set_terrain(GlView *view, const TerrainPatch *t, const WorldScene *world
     }
 }
 
+void gl_update_instances(GlView *view, const WorldScene *world) {
+    int i, n;
+    if (!view || !world || !view->instances || !world->instances) {
+        return;
+    }
+    n = view->ninstances < world->ninstances ? view->ninstances : world->ninstances;
+    for (i = 0; i < n; i++) {
+        view->instances[i].x = world->instances[i].x;
+        view->instances[i].y = world->instances[i].y;
+        view->instances[i].z = world->instances[i].z;
+        view->instances[i].rot[0] = world->instances[i].rot[0];
+        view->instances[i].rot[1] = world->instances[i].rot[1];
+        view->instances[i].rot[2] = world->instances[i].rot[2];
+    }
+}
+
 void gl_set_focus(GlView *view, float x, float y, float z, float extent) {
     if (!view) return;
     view->cx = x;

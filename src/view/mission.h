@@ -20,6 +20,11 @@ typedef struct {
 } MissionFlight;
 
 typedef struct {
+    float x, y, z;    /* world units (feet * 0.17411) */
+    float speed_kts;
+} MissionWaypoint;
+
+typedef struct {
     uint32_t kind;    /* 1 = vehicle (FVEHIDB.DAT), 2 = ship (FSHIPDB.DAT) */
     uint32_t db_id;
     uint32_t side;    /* 0 red, 1 blue, 2 neutral */
@@ -29,12 +34,9 @@ typedef struct {
     float x, y, z;    /* initial world units (from unit wp[0]) */
     float yaw;        /* radians toward unit wp[1], or 0 */
     int has_pos;
+    MissionWaypoint *wps;
+    int n_wps;
 } MissionUnit;
-
-typedef struct {
-    float x, y, z;    /* world units (feet * 0.17411) */
-    float speed_kts;
-} MissionWaypoint;
 
 typedef struct {
     char title[128];

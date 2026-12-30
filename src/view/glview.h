@@ -21,6 +21,8 @@ int gl_resize(GlView *view, int width, int height, char *err, size_t err_size);
 
 void gl_set_mesh(GlView *view, const TdgMesh *mesh, const Image *textures);
 void gl_set_terrain(GlView *view, const TerrainPatch *terrain, const WorldScene *world);
+/* Updates instance transforms in-place after world_update_mission(). */
+void gl_update_instances(GlView *view, const WorldScene *world);
 void gl_set_focus(GlView *view, float x, float y, float z, float extent);
 void gl_set_image(GlView *view, const Image *image);
 
