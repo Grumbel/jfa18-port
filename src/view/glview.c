@@ -41,6 +41,8 @@ typedef struct {
     int model_idx;
     float x, y, z;
     float rot[3];
+    float mat[9];
+    int has_mat;
 } GlInstance;
 
 struct GlView {
@@ -624,6 +626,51 @@ void gl_set_mesh(GlView *view, const TdgMesh *mesh, const Image *textures) {
     upload_mesh_extras(mesh,
                        &view->mesh_lvao, &view->mesh_lvbo, &view->mesh_nlverts,
                        &view->mesh_pvao, &view->mesh_pvbo, &view->mesh_npverts);
+}
+
+void gl_add_attachment(GlView *view, const TdgMesh *mesh, const Image *textures,
+                       float x, float y, float z, const float m_row[9]) {
+    GlModel *gm;
+    GlInstance *inst;
+    int mi;
+    if (!view || !mesh || (!mesh->nfaces && !mesh->nlines && !mesh->npoints)) {
+        return;
+    }
+    gm = realloc(view->models, (size_t)(view->nmodels + 1) * sizeof *gm);
+    if (!gm) return;
+    view->models = gm;
+    mi = view->nmodels++;
+    gm = &view->models[mi];
+    memset(gm, 0, sizeof *gm);
+    glGenVertexArrays(1, &gm->vao);
+    glGenBuffers(1, &gm->vbo);
+    glBindVertexArray(gm->vao);
+    glBindBuffer(GL_ARRAY_BUFFER, gm->vbo);
+    setup_vao_attribs();
+    upload_mesh_buffers(mesh, textures, gm->vbo,
+                        &gm->textures, &gm->ntex,
+                        &gm->batches, &gm->nbatches);
+    glBindVertexArray(0);
+    upload_mesh_extras(mesh, &gm->lvao, &gm->lvbo, &gm->nlverts,
+                       &gm->pvao, &gm->pvbo, &gm->npverts);
+
+    inst = realloc(view->instances, (size_t)(view->ninstances + 1) * sizeof *inst);
+    if (!inst) return;
+    view->instances = inst;
+    inst = &view->instances[view->ninstances++];
+    memset(inst, 0, sizeof *inst);
+    inst->model_idx = mi;
+    inst->x = x; inst->y = y; inst->z = z;
+    if (m_row) {
+        /* Convert row-major 3x3 to column-major for GLSL mat3. */
+        int r, c;
+        for (r = 0; r < 3; r++) {
+            for (c = 0; c < 3; c++) {
+                inst->mat[c * 3 + r] = m_row[r * 3 + c];
+            }
+        }
+        inst->has_mat = 1;
+    }
 }
 
 void gl_set_terrain(GlView *view, const TerrainPatch *t, const WorldScene *world) {
@@ -1210,6 +1257,41 @@ void gl_draw(GlView *view, float yaw, float pitch, float zoom, int which, int wi
         glPointSize(2.5f);
         glBindVertexArray(view->mesh_pvao);
         glDrawArrays(GL_POINTS, 0, view->mesh_npverts);
+    }
+    if (view->ninstances > 0 && view->models) {
+        int i;
+        for (i = 0; i < view->ninstances; i++) {
+            const GlInstance *inst = &view->instances[i];
+            const GlModel *gm;
+            float m[9];
+            if (inst->model_idx < 0 || inst->model_idx >= view->nmodels) continue;
+            gm = &view->models[inst->model_idx];
+            if (!gm->vao || (!gm->nbatches && !gm->nlverts && !gm->npverts)) continue;
+            if (inst->has_mat) {
+                memcpy(m, inst->mat, sizeof m);
+            } else {
+                euler_mat3(inst->rot, m);
+            }
+            glUniform3f(view->u_obj_pos, inst->x, inst->y, inst->z);
+            glUniformMatrix3fv(view->u_obj_rot, 1, GL_FALSE, m);
+            if (gm->nbatches) {
+                glBindVertexArray(gm->vao);
+                draw_batches(view, gm->batches, gm->nbatches, which, wire);
+            }
+            if (gm->lvao && gm->nlverts > 0) {
+                glUniform1i(view->u_use_tex, 0);
+                glBindVertexArray(gm->lvao);
+                glDrawArrays(GL_LINES, 0, gm->nlverts);
+            }
+            if (gm->pvao && gm->npverts > 0 && !wire) {
+                glUniform1i(view->u_use_tex, 0);
+                glPointSize(2.f);
+                glBindVertexArray(gm->pvao);
+                glDrawArrays(GL_POINTS, 0, gm->npverts);
+            }
+        }
+        glUniform3f(view->u_obj_pos, 0.f, 0.f, 0.f);
+        glUniformMatrix3fv(view->u_obj_rot, 1, GL_FALSE, IDENT);
     }
     glBindVertexArray(0);
     glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);

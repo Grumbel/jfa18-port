@@ -313,6 +313,7 @@ static void usage(void) {
             "  --focus N       Mission entity index to focus (Tab/[ / ] cycles)\n"
             "  --time SEC      Advance mission playback to SEC seconds\n"
             "  --chase         Lock camera behind focused flight/ship heading\n"
+            "  --loadout FILE  Attach .LOT weapon stores to standalone aircraft .3dg\n"
             "  --wire          Draw edges\n"
             "  --faces 1|2|3   1 textured faces, 2 plain faces, 3 both (default)\n"
             "  --check         Parse every .3dg in a directory and report mismatches\n"
@@ -512,6 +513,116 @@ static void apply_focus(View *view, GlView *gl, SDL_Window *window,
     printf("  focus [%d/%d]: %s\n", fi + 1, view->world.nfocuses, wf->label);
 }
 
+static uint32_t ru32_le(const uint8_t *p) {
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) |
+           ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+static void attach_loadout(GlView *gl, const char *mesh_path,
+                           const TdgMesh *mesh, const char *lot_path) {
+    /* Map F/A-18E/F .LOT stations s1..s9 onto F18ED.3DG 0x70000 sockets. */
+    static const int ST_TO_SLOT[13] = {
+        -1, 11, 14, 17, 21, 23, 27, 29, 32, 35, -1, -1, -1
+    };
+    size_t lot_sz = 0, wdb_sz = 0;
+    char *lot = read_file(lot_path, &lot_sz);
+    char ldir[1024], wdb_path[1280], objdir[1024];
+    char *wdb = NULL;
+    uint32_t wcnt = 0;
+    int s, attached = 0;
+    if (!lot || lot_sz < 12 + 13 * 8) {
+        fprintf(stderr, "loadout: cannot read %s\n", lot_path);
+        free(lot);
+        return;
+    }
+    dirname_of(lot_path, ldir, sizeof ldir);
+    dirname_of(mesh_path, objdir, sizeof objdir);
+    snprintf(wdb_path, sizeof wdb_path, "%s/FWEAPDB.DAT", ldir);
+    wdb = read_file(wdb_path, &wdb_sz);
+    if (!wdb) {
+        snprintf(wdb_path, sizeof wdb_path, "%s/fweapdb.dat", ldir);
+        wdb = read_file(wdb_path, &wdb_sz);
+    }
+    if (!wdb || wdb_sz < 20 || memcmp(wdb, "DBF\0", 4) != 0) {
+        fprintf(stderr, "loadout: cannot find FWEAPDB.DAT next to %s\n", lot_path);
+        free(wdb);
+        free(lot);
+        return;
+    }
+    wcnt = ru32_le((const uint8_t *)wdb + 16);
+    for (s = 0; s < 13; s++) {
+        uint32_t wid = ru32_le((const uint8_t *)lot + 12 + s * 8);
+        uint32_t cnt = ru32_le((const uint8_t *)lot + 16 + s * 8);
+        int want_slot = ST_TO_SLOT[s];
+        const TdgSocket *sk = NULL;
+        uint32_t k;
+        char wmod[36];
+        char wpath[1280], werr[160];
+        char *wbytes;
+        size_t wsz = 0;
+        TdgMesh wm;
+        Image *wtex = NULL;
+        if (!cnt || want_slot < 0) continue;
+        for (k = 0; k < mesh->nsockets; k++) {
+            if (mesh->sockets[k].slot == (uint16_t)want_slot) {
+                sk = &mesh->sockets[k];
+                break;
+            }
+        }
+        if (!sk) continue;
+        wmod[0] = 0;
+        for (k = 0; k < wcnt && 20u + (size_t)(k + 1) * 300u <= wdb_sz; k++) {
+            const uint8_t *r = (const uint8_t *)wdb + 20u + (size_t)k * 300u;
+            if (ru32_le(r) == wid) {
+                memcpy(wmod, r + 120, 31);
+                wmod[31] = 0;
+                break;
+            }
+        }
+        if (!wmod[0]) continue;
+        {
+            char **files = NULL;
+            int nfiles = collect(objdir, &files, 1), fi;
+            char want_file[48];
+            snprintf(want_file, sizeof want_file, "%s.3dg", wmod);
+            wpath[0] = 0;
+            for (fi = 0; fi < nfiles; fi++) {
+                const char *bn = strrchr(files[fi], '/');
+                bn = bn ? bn + 1 : files[fi];
+                if (same_name(bn, want_file) || same_name(bn, wmod)) {
+                    snprintf(wpath, sizeof wpath, "%s", files[fi]);
+                    break;
+                }
+            }
+            for (fi = 0; fi < nfiles; fi++) free(files[fi]);
+            free(files);
+        }
+        if (!wpath[0]) continue;
+        wbytes = read_file(wpath, &wsz);
+        if (!wbytes) continue;
+        if (tdg_load((const uint8_t *)wbytes, wsz, &wm, werr, sizeof werr) == 0) {
+            load_objpal_for(wpath, &wm);
+            if (wm.ntex > 0) {
+                wtex = calloc(wm.ntex, sizeof *wtex);
+                if (wtex) load_textures(wpath, &wm, wtex);
+            }
+            gl_add_attachment(gl, &wm, wtex, sk->x, sk->y - 0.18f, sk->z, sk->m);
+            if (wtex) {
+                for (k = 0; k < wm.ntex; k++) image_free(&wtex[k]);
+                free(wtex);
+            }
+            tdg_free(&wm);
+            attached++;
+            printf("  loadout stn %d -> slot %2d: %s (x%u)\n", s, want_slot, wmod, cnt);
+        }
+        free(wbytes);
+    }
+    printf("  attached %d stores from %s\n", attached,
+           strrchr(lot_path, '/') ? strrchr(lot_path, '/') + 1 : lot_path);
+    free(wdb);
+    free(lot);
+}
+
 static void upload_view(GlView *gl, const View *view) {
     if (view->is_picture) {
         gl_set_image(gl, &view->picture);
@@ -525,6 +636,7 @@ static void upload_view(GlView *gl, const View *view) {
 int main(int argc, char **argv) {
     const char *path = NULL;
     const char *shot = NULL;
+    const char *loadout = NULL;
     int width = 800, height = 600;
     float yaw = 34.f * 3.14159265f / 180.f;
     float pitch = 26.f * 3.14159265f / 180.f;
@@ -570,6 +682,8 @@ int main(int argc, char **argv) {
             sim_time = (float)atof(argv[++i]);
         } else if (!strcmp(argv[i], "--chase")) {
             chase = 1;
+        } else if (!strcmp(argv[i], "--loadout") && i + 1 < argc) {
+            loadout = argv[++i];
         } else if (!strcmp(argv[i], "--wire")) {
             wire = 1;
         } else if (!strcmp(argv[i], "--faces") && i + 1 < argc) {
@@ -703,6 +817,9 @@ int main(int argc, char **argv) {
             world_update_mission(&view.world, &view.mission, &view.terrain, sim_time);
         }
         upload_view(gl, &view);
+        if (loadout && !view.is_picture && !view.is_terrain && view.mesh.nsockets > 0) {
+            attach_loadout(gl, files[index], &view.mesh, loadout);
+        }
         if (view.world.nfocuses > 0) {
             apply_focus(&view, gl, window, files[index], &focus_idx,
                         &region_x, &region_y, &has_region, patch);
@@ -927,6 +1044,9 @@ int main(int argc, char **argv) {
                 }
                 if (upload) {
                     upload_view(gl, &view);
+                    if (loadout && !view.is_picture && !view.is_terrain && view.mesh.nsockets > 0) {
+                        attach_loadout(gl, files[index], &view.mesh, loadout);
+                    }
                     redraw = 1;
                 }
                 if (redraw) {

@@ -47,6 +47,13 @@ typedef struct {
 } TdgPoint;
 
 typedef struct {
+    uint16_t slot;
+    uint16_t flags;
+    float x, y, z;
+    float m[9];
+} TdgSocket;
+
+typedef struct {
     float radius;
     uint16_t flags; /* low word of the dword at file offset 0x10 */
     TdgVec *verts;
@@ -62,6 +69,8 @@ typedef struct {
     uint32_t nlines;
     TdgPoint *points;
     uint32_t npoints;
+    TdgSocket *sockets;
+    uint32_t nsockets;
     uint32_t dropped; /* faces rejected because an index was out of range */
 } TdgMesh;
 

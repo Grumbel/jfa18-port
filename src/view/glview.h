@@ -20,6 +20,10 @@ void gl_destroy(GlView *view);
 int gl_resize(GlView *view, int width, int height, char *err, size_t err_size);
 
 void gl_set_mesh(GlView *view, const TdgMesh *mesh, const Image *textures);
+/* Adds a rigidly attached sub-model (e.g. a .LOT weapon at a 0x70000 socket)
+   to the currently loaded standalone mesh. */
+void gl_add_attachment(GlView *view, const TdgMesh *mesh, const Image *textures,
+                       float x, float y, float z, const float m_row[9]);
 void gl_set_terrain(GlView *view, const TerrainPatch *terrain, const WorldScene *world);
 /* Updates instance transforms in-place after world_update_mission(). */
 void gl_update_instances(GlView *view, const WorldScene *world);

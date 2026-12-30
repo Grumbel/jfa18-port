@@ -59,6 +59,8 @@ typedef struct {
     uint32_t nlines, caplines;
     TdgPoint *points;
     uint32_t npoints, cappoints;
+    TdgSocket *sockets;
+    uint32_t nsockets, capsockets;
     uint32_t *seen;
     uint32_t seen_mask; /* capacity - 1, capacity is a power of two */
     uint32_t seenn;
@@ -736,6 +738,40 @@ static int add_point(Parse *p, uint16_t v, uint8_t color_idx) {
     return 0;
 }
 
+static int add_socket(Parse *p, const uint8_t *payload) {
+    uint16_t piv = ru16(payload + 2);
+    uint16_t slot = ru16(payload + 4);
+    uint16_t flags = ru16(payload + 6);
+    uint16_t ppiv;
+    uint32_t i;
+    TdgSocket *sk;
+    for (i = 0; i < p->nsockets; i++) {
+        if (p->sockets[i].slot == slot) {
+            return 0;
+        }
+    }
+    if (push_placed(p, piv, &ppiv) != 0 || ppiv >= p->nverts) {
+        return 0;
+    }
+    if (p->nsockets == p->capsockets) {
+        uint32_t cap = p->capsockets ? p->capsockets * 2 : 16;
+        TdgSocket *grown = realloc(p->sockets, (size_t)cap * sizeof *grown);
+        if (!grown) return -1;
+        p->sockets = grown;
+        p->capsockets = cap;
+    }
+    sk = &p->sockets[p->nsockets++];
+    sk->slot = slot;
+    sk->flags = flags;
+    sk->x = p->verts[ppiv].x;
+    sk->y = p->verts[ppiv].y;
+    sk->z = p->verts[ppiv].z;
+    for (i = 0; i < 9; i++) {
+        sk->m[i] = rf32(payload + 8u + i * 4u);
+    }
+    return 0;
+}
+
 static int walk(Parse *p, uint32_t start, int depth) {
     uint32_t at = start;
     int fresh;
@@ -844,6 +880,14 @@ static int walk(Parse *p, uint32_t start, int depth) {
                     return -1;
                 }
                 return 0;
+            }
+        } else if (typ == 0x70000) {
+            uint16_t val = ru16(p->b + payload);
+            if (add_socket(p, p->b + payload)) {
+                return -1;
+            }
+            if (val && follow(p, resolve(p, payload, val), depth)) {
+                return -1;
             }
         } else if (typ == 0x20000 || typ == 0x30000 ||
                    typ == 0x80000 || typ == 0x60000 ||
@@ -1069,6 +1113,7 @@ int tdg_load(const uint8_t *bytes, size_t size, TdgMesh *mesh, char *err, size_t
         free(parse.corners);
         free(parse.lines);
         free(parse.points);
+        free(parse.sockets);
         free(parse.seen);
         free(parse.verts);
         free(parse.acolors);
@@ -1114,6 +1159,8 @@ int tdg_load(const uint8_t *bytes, size_t size, TdgMesh *mesh, char *err, size_t
     mesh->nlines = parse.nlines;
     mesh->points = parse.points;
     mesh->npoints = parse.npoints;
+    mesh->sockets = parse.sockets;
+    mesh->nsockets = parse.nsockets;
     mesh->dropped = parse.dropped;
     return 0;
 }
@@ -1163,5 +1210,6 @@ void tdg_free(TdgMesh *mesh) {
     free(mesh->corners);
     free(mesh->lines);
     free(mesh->points);
+    free(mesh->sockets);
     memset(mesh, 0, sizeof *mesh);
 }
