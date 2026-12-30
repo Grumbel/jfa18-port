@@ -497,6 +497,41 @@ static void fill_hud_data(const View *view, int focus_idx, float sim_time, HudDa
             hud->speed_kts = (float)f->speed_kts;
             hud->is_air = 1;
             snprintf(hud->loadout, sizeof hud->loadout, "%s", f->loadout_name);
+            if (f->wp_count >= 2 && f->first_wp < (uint32_t)view->mission.nwaypoints) {
+                const float wps_per_kt = 1.68781f * 0.17411f;
+                const float nm_units = 6076.12f * 0.17411f;
+                int avail = view->mission.nwaypoints - (int)f->first_wp;
+                int nw = (int)f->wp_count < avail ? (int)f->wp_count : avail;
+                const MissionWaypoint *wps = &view->mission.waypoints[f->first_wp];
+                float spd = f->speed_kts > 1 ? (float)f->speed_kts : 350.f;
+                float rem = (sim_time > 0.f ? sim_time : 0.f) * spd * wps_per_kt;
+                int s;
+                for (s = 0; s + 1 < nw; s++) {
+                    float dx = wps[s + 1].x - wps[s].x;
+                    float dy = wps[s + 1].y - wps[s].y;
+                    float dz = wps[s + 1].z - wps[s].z;
+                    float seg = sqrtf(dx * dx + dy * dy + dz * dz);
+                    float seg_spd = wps[s].speed_kts > 1.f ? wps[s].speed_kts : spd;
+                    if (s > 0 && seg_spd != spd && seg > 1.f) {
+                        rem *= (seg_spd / spd);
+                        spd = seg_spd;
+                    }
+                    if (seg < 1e-3f) continue;
+                    if (rem <= seg || s + 2 >= nw) {
+                        float left = seg - rem;
+                        if (left < 0.f) left = 0.f;
+                        hud->has_wp = 1;
+                        hud->wp_idx = s + 2;
+                        hud->wp_total = nw;
+                        hud->wp_dist_nm = left / nm_units;
+                        hud->wp_brg_deg = -atan2f(-dx, -dz) * (180.f / 3.14159265f);
+                        while (hud->wp_brg_deg < 0.f) hud->wp_brg_deg += 360.f;
+                        while (hud->wp_brg_deg >= 360.f) hud->wp_brg_deg -= 360.f;
+                        break;
+                    }
+                    rem -= seg;
+                }
+            }
         } else if (wi->anim_kind == 2 && wi->anim_idx >= 0 && wi->anim_idx < view->mission.nunits) {
             hud->alt_ft = wi->y / 0.17411f;
             hud->speed_kts = (view->mission.units[wi->anim_idx].kind == 2) ? 20.f : 15.f;

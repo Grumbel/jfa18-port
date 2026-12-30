@@ -1549,6 +1549,19 @@ void gl_draw_hud(GlView *view, const HudData *hud) {
         }
         hud_seg(&hb, cx, ty + 16.f, cx - 5.f, ty + 23.f, 1.5f, hr, hg, hb_c);
         hud_seg(&hb, cx, ty + 16.f, cx + 5.f, ty + 23.f, 1.5f, hr, hg, hb_c);
+        /* Waypoint steering caret along heading tape */
+        if (hud->has_wp) {
+            float d = hud->wp_brg_deg - hdg;
+            float bx;
+            while (d > 180.f) d -= 360.f;
+            while (d < -180.f) d += 360.f;
+            if (d < -26.f) d = -26.f;
+            if (d > 26.f) d = 26.f;
+            bx = cx + d * 5.2f;
+            hud_seg(&hb, bx, ty + 13.f, bx - 4.f, ty + 6.f, 1.5f, hr, hg, hb_c);
+            hud_seg(&hb, bx, ty + 13.f, bx + 4.f, ty + 6.f, 1.5f, hr, hg, hb_c);
+            hud_seg(&hb, bx - 4.f, ty + 6.f, bx + 4.f, ty + 6.f, 1.5f, hr, hg, hb_c);
+        }
         snprintf(buf, sizeof buf, "%03d", (int)(hdg + 0.5f) % 360);
         hud_box(&hb, cx - 22.f, ty + 25.f, cx + 22.f, ty + 46.f, 1.5f, hr, hg, hb_c);
         hud_text(view, &hb, cx - hud_text_w(view, buf, sc) * 0.5f, ty + 29.f,
@@ -1597,12 +1610,19 @@ void gl_draw_hud(GlView *view, const HudData *hud) {
         }
     }
 
-    /* Bottom telemetry strip */
+    /* Bottom telemetry strip + waypoint nav block */
     {
         int tsec = (int)(hud->sim_time + 0.5f);
         int mm = tsec / 60, ss = tsec % 60;
         snprintf(buf, sizeof buf, "T+%02d:%02d  %s", mm, ss, hud->label);
         hud_text(view, &hb, 18.f, h - 26.f, buf, 1.8f, hr, hg, hb_c);
+        if (hud->has_wp) {
+            float rx = w * 0.84f;
+            snprintf(buf, sizeof buf, "WP %d/%d", hud->wp_idx, hud->wp_total);
+            hud_text(view, &hb, rx - 30.f, cy + 44.f, buf, 1.5f, hr, hg, hb_c);
+            snprintf(buf, sizeof buf, "%.1f NM", hud->wp_dist_nm);
+            hud_text(view, &hb, rx - 30.f, cy + 60.f, buf, 1.5f, hr, hg, hb_c);
+        }
         if (hud->loadout[0]) {
             hud_text(view, &hb, w - 18.f - hud_text_w(view, hud->loadout, 1.5f), h - 24.f,
                      hud->loadout, 1.5f, hr, hg, hb_c);
