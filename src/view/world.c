@@ -569,6 +569,37 @@ static int find_or_add_wake_model(WorldScene *scene, const char *ship_stem, cons
     return scene->nmodels++;
 }
 
+static void add_fences(WorldScene *scene, const char *game_root, double cx, double cz) {
+    char datadir[1280], fpath[1400];
+    uint8_t *buf;
+    size_t sz = 0;
+    uint32_t cnt, i, j;
+    if (!game_root || !game_root[0]) return;
+    if (find_ci(game_root, "data", datadir, sizeof datadir) ||
+        find_ci(datadir, "fence.dat", fpath, sizeof fpath)) {
+        return;
+    }
+    buf = slurp(fpath, &sz);
+    if (!buf || sz < 20 || memcmp(buf, "FNC\0", 4) != 0) {
+        free(buf);
+        return;
+    }
+    cnt = ru32(buf + 16);
+    for (i = 0; i < cnt && 20u + (size_t)(i + 1) * 804u <= sz; i++) {
+        const uint8_t *r = buf + 20u + (size_t)i * 804u;
+        uint32_t np = ru32(r);
+        if (np < 2 || np > 100) continue;
+        for (j = 0; j + 1 < np; j++) {
+            float x0 = (float)((double)(int32_t)ru32(r + 4u + j * 8u) * 0.17411 - cx);
+            float z0 = (float)((double)(int32_t)ru32(r + 8u + j * 8u) * 0.17411 - cz);
+            float x1 = (float)((double)(int32_t)ru32(r + 12u + j * 8u) * 0.17411 - cx);
+            float z1 = (float)((double)(int32_t)ru32(r + 16u + j * 8u) * 0.17411 - cz);
+            add_line(scene, x0, 87.f, z0, x1, 87.f, z1, 0.95f, 0.65f, 0.15f);
+        }
+    }
+    free(buf);
+}
+
 static void update_attachments(WorldScene *scene);
 
 int world_add_mission(WorldScene *scene, const Mission *mission,
@@ -848,6 +879,9 @@ int world_add_mission(WorldScene *scene, const Mission *mission,
             pos += 4 + rlen;
         }
     }
+
+    /* 5. Load national/airspace border polygons from Data/FENCE.DAT. */
+    add_fences(scene, mission->game_root, cx, cz);
 
     update_attachments(scene);
     if (scene->nfocuses > 0) {
